@@ -25,6 +25,7 @@ const AdminGallery = lazy(() => import('./admin/Gallery.jsx'))
 const AdminMessages = lazy(() => import('./admin/Messages.jsx'))
 const AdminStaff = lazy(() => import('./admin/Staff.jsx'))
 const AdminAccount = lazy(() => import('./admin/Account.jsx'))
+const AdminOnlyRoute = lazy(() => import('./admin/AdminOnlyRoute.jsx'))
 
 function AdminFallback() {
   return <div className="flex items-center justify-center min-h-screen"><Spinner /></div>
@@ -51,11 +52,11 @@ function App() {
 
         <Route path="/admin" element={<Suspense fallback={<AdminFallback />}><AuthProvider><AdminLayout /></AuthProvider></Suspense>}>
           <Route index element={<Suspense fallback={<AdminFallback />}><AdminDashboard /></Suspense>} />
-          <Route path="services" element={<Suspense fallback={<AdminFallback />}><AdminServices /></Suspense>} />
+          <Route path="services" element={<Suspense fallback={<AdminFallback />}><AdminOnlyRoute><AdminServices /></AdminOnlyRoute></Suspense>} />
           <Route path="bookings" element={<Suspense fallback={<AdminFallback />}><AdminBookings /></Suspense>} />
-          <Route path="gallery" element={<Suspense fallback={<AdminFallback />}><AdminGallery /></Suspense>} />
+          <Route path="gallery" element={<Suspense fallback={<AdminFallback />}><AdminOnlyRoute><AdminGallery /></AdminOnlyRoute></Suspense>} />
           <Route path="messages" element={<Suspense fallback={<AdminFallback />}><AdminMessages /></Suspense>} />
-          <Route path="staff" element={<Suspense fallback={<AdminFallback />}><AdminStaff /></Suspense>} />
+          <Route path="staff" element={<Suspense fallback={<AdminFallback />}><AdminOnlyRoute><AdminStaff /></AdminOnlyRoute></Suspense>} />
           <Route path="account" element={<Suspense fallback={<AdminFallback />}><AdminAccount /></Suspense>} />
         </Route>
         <Route path="/admin/login" element={<Suspense fallback={<AdminFallback />}><AuthProvider><AdminLogin /></AuthProvider></Suspense>} />

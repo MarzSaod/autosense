@@ -158,7 +158,7 @@ router.get("/stats", auth, async (req, res, next) => {
   }
 });
 
-router.get("/services", auth, async (req, res, next) => {
+router.get("/services", auth, requireAdmin, async (req, res, next) => {
   try {
     const { rows } = await query(
       `SELECT id, name, description, image_url,
@@ -175,7 +175,7 @@ router.get("/services", auth, async (req, res, next) => {
   }
 });
 
-router.post("/services", auth, async (req, res, next) => {
+router.post("/services", auth, requireAdmin, async (req, res, next) => {
   try {
     const { name, description, image_url, est_price_min, est_price_max, est_duration_minutes } = req.body;
 
@@ -200,7 +200,7 @@ router.post("/services", auth, async (req, res, next) => {
   }
 });
 
-router.put("/services/:id", auth, async (req, res, next) => {
+router.put("/services/:id", auth, requireAdmin, async (req, res, next) => {
   try {
     const allowed = ["name", "description", "image_url", "est_price_min", "est_price_max", "est_duration_minutes", "is_active"];
     const sets = [];
@@ -243,7 +243,7 @@ router.put("/services/:id", auth, async (req, res, next) => {
   }
 });
 
-router.delete("/services/:id", auth, async (req, res, next) => {
+router.delete("/services/:id", auth, requireAdmin, async (req, res, next) => {
   try {
     const { rows } = await query(
       `UPDATE services SET is_active = false, updated_at = now() WHERE id = $1
@@ -400,7 +400,7 @@ router.put("/bookings/:id", auth, async (req, res, next) => {
   }
 });
 
-router.get("/gallery", auth, async (req, res, next) => {
+router.get("/gallery", auth, requireAdmin, async (req, res, next) => {
   try {
     const { rows } = await query(
       `SELECT id, image_url, caption, category, display_order
@@ -413,7 +413,7 @@ router.get("/gallery", auth, async (req, res, next) => {
   }
 });
 
-router.post("/gallery", auth, async (req, res, next) => {
+router.post("/gallery", auth, requireAdmin, async (req, res, next) => {
   try {
     const { image_url, caption, category, display_order } = req.body;
 
@@ -443,7 +443,7 @@ router.post("/gallery", auth, async (req, res, next) => {
   }
 });
 
-router.put("/gallery/:id", auth, async (req, res, next) => {
+router.put("/gallery/:id", auth, requireAdmin, async (req, res, next) => {
   try {
     const allowed = ["image_url", "caption", "category", "display_order"];
     const sets = [];
@@ -482,7 +482,7 @@ router.put("/gallery/:id", auth, async (req, res, next) => {
   }
 });
 
-router.delete("/gallery/:id", auth, async (req, res, next) => {
+router.delete("/gallery/:id", auth, requireAdmin, async (req, res, next) => {
   try {
     const { rows } = await query(
       "DELETE FROM gallery_images WHERE id = $1 RETURNING id",

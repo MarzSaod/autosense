@@ -699,6 +699,161 @@ async function passwordChangeTests() {
   } catch (e) { fail(55, "Cleanup temp user", e.message); }
 }
 
+async function staffPermissionTests() {
+  heading("STAFF PERMISSION RESTRICTIONS");
+  if (!state.token) {
+    for (let n = 56; n <= 71; n++) skip(n, "Staff permission test", "no token");
+    return;
+  }
+
+  const staffEmail = `perm-test-${Date.now()}@autosense.com`;
+  const staffPassword = "permTestPass123";
+  let staffUserId = null;
+  let staffToken = null;
+
+  try {
+    const res = await post("/api/admin/staff", {
+      name: "Perm Test Staff",
+      email: staffEmail,
+      password: staffPassword,
+      role: "staff",
+    }, state.token);
+    if ((res.status === 201 || res.status === 200) && res.body && res.body.id) {
+      staffUserId = res.body.id;
+      staffToken = jwt.sign(
+        { id: staffUserId, email: staffEmail, name: "Perm Test Staff", role: "staff" },
+        JWT_SECRET,
+        { expiresIn: "8h" },
+      );
+      pass(56, "Create temp staff user for permission tests", "");
+    } else {
+      fail(56, "Create temp staff user for permission tests", `HTTP ${res.status}`);
+      for (let n = 57; n <= 71; n++) skip(n, "Staff permission test", "user creation failed");
+      return;
+    }
+  } catch (e) {
+    fail(56, "Create temp staff user", e.message);
+    for (let n = 57; n <= 71; n++) skip(n, "Staff permission test", e.message);
+    return;
+  }
+
+  try {
+    const res = await get("/api/admin/services", staffToken);
+    check(57, "Staff GET /api/admin/services returns 403", res.status === 403, `got ${res.status}`);
+  } catch (e) { fail(57, "Staff GET services", e.message); }
+
+  try {
+    const res = await post("/api/admin/services", { name: "test" }, staffToken);
+    check(58, "Staff POST /api/admin/services returns 403", res.status === 403, `got ${res.status}`);
+  } catch (e) { fail(58, "Staff POST services", e.message); }
+
+  try {
+    const res = await put("/api/admin/services/999", { name: "test" }, staffToken);
+    check(59, "Staff PUT /api/admin/services/:id returns 403", res.status === 403, `got ${res.status}`);
+  } catch (e) { fail(59, "Staff PUT services", e.message); }
+
+  try {
+    const res = await del("/api/admin/services/999", staffToken);
+    check(60, "Staff DELETE /api/admin/services/:id returns 403", res.status === 403, `got ${res.status}`);
+  } catch (e) { fail(60, "Staff DELETE services", e.message); }
+
+  try {
+    const res = await get("/api/admin/gallery", staffToken);
+    check(61, "Staff GET /api/admin/gallery returns 403", res.status === 403, `got ${res.status}`);
+  } catch (e) { fail(61, "Staff GET gallery", e.message); }
+
+  try {
+    const res = await post("/api/admin/gallery", { image_url: "https://example.com/test.jpg" }, staffToken);
+    check(62, "Staff POST /api/admin/gallery returns 403", res.status === 403, `got ${res.status}`);
+  } catch (e) { fail(62, "Staff POST gallery", e.message); }
+
+  try {
+    const res = await put("/api/admin/gallery/999", { caption: "test" }, staffToken);
+    check(63, "Staff PUT /api/admin/gallery/:id returns 403", res.status === 403, `got ${res.status}`);
+  } catch (e) { fail(63, "Staff PUT gallery", e.message); }
+
+  try {
+    const res = await del("/api/admin/gallery/999", staffToken);
+    check(64, "Staff DELETE /api/admin/gallery/:id returns 403", res.status === 403, `got ${res.status}`);
+  } catch (e) { fail(64, "Staff DELETE gallery", e.message); }
+
+  try {
+    const res = await get("/api/admin/bookings", staffToken);
+    check(65, "Staff GET /api/admin/bookings returns 200", res.status === 200, `got ${res.status}`);
+  } catch (e) { fail(65, "Staff GET bookings", e.message); }
+
+  try {
+    const res = await get("/api/admin/contact-messages", staffToken);
+    check(66, "Staff GET /api/admin/contact-messages returns 200", res.status === 200, `got ${res.status}`);
+  } catch (e) { fail(66, "Staff GET contact-messages", e.message); }
+
+  try {
+    const res = await get("/api/admin/stats", staffToken);
+    check(67, "Staff GET /api/admin/stats returns 200", res.status === 200, `got ${res.status}`);
+  } catch (e) { fail(67, "Staff GET stats", e.message); }
+
+  try {
+    const res = await get("/api/admin/activity", staffToken);
+    check(68, "Staff GET /api/admin/activity returns 200", res.status === 200, `got ${res.status}`);
+  } catch (e) { fail(68, "Staff GET activity", e.message); }
+
+  try {
+    const res = await get("/api/admin/services", state.token);
+    check(69, "Admin GET /api/admin/services still returns 200", res.status === 200, `got ${res.status}`);
+  } catch (e) { fail(69, "Admin GET services", e.message); }
+
+  try {
+    const res = await get("/api/admin/gallery", state.token);
+    check(70, "Admin GET /api/admin/gallery still returns 200", res.status === 200, `got ${res.status}`);
+  } catch (e) { fail(70, "Admin GET gallery", e.message); }
+
+  try {
+    const res = await del(`/api/admin/staff/${staffUserId}`, state.token);
+    check(71, "Delete temp staff user", res.status === 200, `got ${res.status}`);
+  } catch (e) { fail(71, "Delete temp staff user", e.message); }
+}
+
+async function completedStatusTests() {
+  heading("BOOKING COMPLETED STATUS");
+  if (!state.token) {
+    skip(72, "Confirmed booking set to completed", "no token");
+    return;
+  }
+
+  try {
+    const bres = await get("/api/admin/bookings?limit=50", state.token);
+    const bookings = (bres.body && bres.body.bookings) || [];
+
+    let targetId = null;
+    let originalStatus = null;
+
+    const confirmed = bookings.find((b) => b.status === "confirmed");
+    if (confirmed) {
+      targetId = confirmed.id;
+      originalStatus = "confirmed";
+    } else {
+      const pending = bookings.find((b) => b.status === "pending");
+      if (pending) {
+        await put(`/api/admin/bookings/${pending.id}`, { status: "confirmed" }, state.token);
+        targetId = pending.id;
+        originalStatus = "pending";
+      }
+    }
+
+    if (!targetId) {
+      skip(72, "Confirmed booking set to completed", "no suitable booking found");
+      return;
+    }
+
+    const res = await put(`/api/admin/bookings/${targetId}`, { status: "completed" }, state.token);
+    check(72, "PUT confirmed booking to completed returns 200",
+      res.status === 200 && res.body && res.body.status === "completed",
+      `HTTP ${res.status}, status=${res.body && res.body.status}`);
+
+    await put(`/api/admin/bookings/${targetId}`, { status: originalStatus }, state.token);
+  } catch (e) { fail(72, "Confirmed booking set to completed", e.message); }
+}
+
 async function buildTest() {
   heading("FRONTEND BUILD");
 
@@ -761,6 +916,8 @@ async function main() {
   await staffTests();
   await lookupTests();
   await passwordChangeTests();
+  await staffPermissionTests();
+  await completedStatusTests();
   await buildTest();
 
   const failed = printSummary();

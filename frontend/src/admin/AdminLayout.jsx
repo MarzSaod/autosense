@@ -7,12 +7,6 @@ import { useAuth } from './AuthContext.jsx'
 import ProtectedRoute from './ProtectedRoute.jsx'
 import { getAdminStats } from '../api/admin.js'
 
-const baseNavItems = [
-  { label: 'Dashboard', to: '/admin', end: true },
-  { label: 'Services', to: '/admin/services' },
-  { label: 'Bookings', to: '/admin/bookings' },
-  { label: 'Gallery', to: '/admin/gallery' },
-]
 
 function SidebarLink({ to, end, children }) {
   return (
@@ -54,10 +48,15 @@ function AdminLayout() {
     navigate('/admin/login')
   }
 
+  const isAdmin = user?.role === 'admin'
+
   const navItems = [
-    ...baseNavItems,
+    { label: 'Dashboard', to: '/admin', end: true },
+    ...(isAdmin ? [{ label: 'Services', to: '/admin/services' }] : []),
+    { label: 'Bookings', to: '/admin/bookings' },
+    ...(isAdmin ? [{ label: 'Gallery', to: '/admin/gallery' }] : []),
     { label: 'Messages', to: '/admin/messages', badge: unreadCount },
-    ...(user?.role === 'admin' ? [{ label: 'Staff', to: '/admin/staff' }] : []),
+    ...(isAdmin ? [{ label: 'Staff', to: '/admin/staff' }] : []),
     { label: 'Account', to: '/admin/account' },
   ]
 

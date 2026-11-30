@@ -4,7 +4,7 @@ import Input from '../components/ui/Input.jsx'
 import Textarea from '../components/ui/Textarea.jsx'
 import Button from '../components/ui/Button.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
-import { Search } from '../components/ui/Icon.jsx'
+import { Search, Check } from '../components/ui/Icon.jsx'
 import { getAdminBookings, updateBooking } from '../api/admin.js'
 
 const PAGE_SIZE = 20
@@ -12,7 +12,7 @@ const PAGE_SIZE = 20
 const statusColors = {
   pending: 'bg-amber-100 text-amber-700',
   confirmed: 'bg-teal-soft text-teal-dark',
-  completed: 'bg-surface text-muted',
+  completed: 'bg-success text-white',
   cancelled: 'bg-red-50 text-red-600',
 }
 
@@ -24,17 +24,19 @@ const transitions = {
 function StatusBadge({ status }) {
   return (
     <span
-      className={`text-xs font-medium px-2.5 py-1 rounded-full capitalize ${statusColors[status] || ''}`}
+      className={`inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-full capitalize ${statusColors[status] || ''}`}
     >
+      {status === 'completed' && <Check className="h-3 w-3" />}
       {status}
     </span>
   )
 }
 
-function DetailPanel({ booking, onNotesUpdate }) {
+function DetailPanel({ booking, onNotesUpdate, onStatusChange, statusMessage }) {
   const [notes, setNotes] = useState(booking.notes || '')
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
+  const [completing, setCompleting] = useState(false)
 
   async function handleSaveNotes() {
     setSaving(true)
@@ -46,6 +48,15 @@ function DetailPanel({ booking, onNotesUpdate }) {
       setSaving(false)
     }
     if (onNotesUpdate) onNotesUpdate(booking.id, notes)
+  }
+
+  async function handleMarkCompleted() {
+    setCompleting(true)
+    try {
+      await onStatusChange(booking.id, 'completed')
+    } finally {
+      setCompleting(false)
+    }
   }
 
   return (
@@ -96,6 +107,18 @@ function DetailPanel({ booking, onNotesUpdate }) {
           <p className="text-sm text-navy">{booking.createdAt}</p>
         </div>
       </div>
+
+      {booking.status === 'confirmed' && (
+        <div className="mt-5">
+          <Button onClick={handleMarkCompleted} loading={completing}>
+            Mark as Completed
+          </Button>
+        </div>
+      )}
+
+      {statusMessage && (
+        <p className="text-sm text-teal mt-3">{statusMessage}</p>
+      )}
 
       <div className="mt-5">
         <div className="flex items-center gap-3 mb-2">
@@ -337,7 +360,7 @@ function Bookings() {
                     {expandedId === b.id && (
                       <tr>
                         <td colSpan={6} className="p-0">
-                          <DetailPanel booking={b} onNotesUpdate={handleNotesUpdate} />
+                          <DetailPanel booking={b} onNotesUpdate={handleNotesUpdate} onStatusChange={handleStatusChange} statusMessage={statusMessages[b.id]} />
                         </td>
                       </tr>
                     )}
@@ -391,7 +414,7 @@ function Bookings() {
                   )}
                 </div>
                 {expandedId === b.id && (
-                  <DetailPanel booking={b} onNotesUpdate={handleNotesUpdate} />
+                  <DetailPanel booking={b} onNotesUpdate={handleNotesUpdate} onStatusChange={handleStatusChange} statusMessage={statusMessages[b.id]} />
                 )}
               </div>
             ))}

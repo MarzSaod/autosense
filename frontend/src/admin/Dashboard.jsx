@@ -3,19 +3,21 @@ import { Link } from 'react-router-dom'
 import Card from '../components/ui/Card.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import Button from '../components/ui/Button.jsx'
+import { Check } from '../components/ui/Icon.jsx'
+import { useAuth } from './AuthContext.jsx'
 import { getAdminStats, getAdminBookings, getChartData, getActivity } from '../api/admin.js'
 
 const statusColors = {
   pending: 'bg-amber-100 text-amber-700',
   confirmed: 'bg-teal-soft text-teal-dark',
-  completed: 'bg-surface text-muted',
+  completed: 'bg-success text-white',
   cancelled: 'bg-red-50 text-red-600',
 }
 
 const statusBarColors = {
   pending: 'bg-amber-400',
   confirmed: 'bg-teal',
-  completed: 'bg-muted',
+  completed: 'bg-success',
   cancelled: 'bg-danger',
 }
 
@@ -190,6 +192,8 @@ function ActivityFeed({ data, loading }) {
 }
 
 function Dashboard() {
+  const { user } = useAuth()
+  const isAdmin = user?.role === 'admin'
   const [stats, setStats] = useState(null)
   const [bookings, setBookings] = useState(null)
   const [chartData, setChartData] = useState(null)
@@ -225,11 +229,11 @@ function Dashboard() {
     <div className="flex flex-col gap-8">
       <h1 className="text-2xl font-bold text-navy">Dashboard</h1>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-        <StatCard label="Active Services" value={stats?.services} loading={statsLoading} />
+      <div className={`grid grid-cols-1 sm:grid-cols-2 ${isAdmin ? 'lg:grid-cols-5' : 'lg:grid-cols-3'} gap-4`}>
+        {isAdmin && <StatCard label="Active Services" value={stats?.services} loading={statsLoading} />}
         <StatCard label="Total Bookings" value={stats?.totalBookings} loading={statsLoading} />
         <StatCard label="Pending Bookings" value={stats?.pendingBookings} loading={statsLoading} />
-        <StatCard label="Gallery Images" value={stats?.galleryImages} loading={statsLoading} />
+        {isAdmin && <StatCard label="Gallery Images" value={stats?.galleryImages} loading={statsLoading} />}
         <StatCard
           label="Unread Messages"
           value={stats?.unreadMessages}
@@ -263,8 +267,9 @@ function Dashboard() {
                     <p className="text-xs text-muted">{b.appointmentDate}</p>
                   </div>
                   <span
-                    className={`text-xs font-medium px-2.5 py-1 rounded-full capitalize ${statusColors[b.status] || ''}`}
+                    className={`inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-full capitalize ${statusColors[b.status] || ''}`}
                   >
+                    {b.status === 'completed' && <Check className="h-3 w-3" />}
                     {b.status}
                   </span>
                 </div>
@@ -281,15 +286,19 @@ function Dashboard() {
       </Card>
 
       <div className="flex flex-wrap gap-3">
-        <Button variant="ghost" as="link" to="/admin/services" size="sm">
-          Add a service
-        </Button>
+        {isAdmin && (
+          <Button variant="ghost" as="link" to="/admin/services" size="sm">
+            Add a service
+          </Button>
+        )}
         <Button variant="ghost" as="link" to="/admin/bookings" size="sm">
           View bookings
         </Button>
-        <Button variant="ghost" as="link" to="/admin/gallery" size="sm">
-          Add gallery image
-        </Button>
+        {isAdmin && (
+          <Button variant="ghost" as="link" to="/admin/gallery" size="sm">
+            Add gallery image
+          </Button>
+        )}
       </div>
     </div>
   )
