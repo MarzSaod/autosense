@@ -4,7 +4,7 @@ import jwt from "jsonwebtoken";
 import { pool, query } from "../db/pool.js";
 import auth from "../middleware/auth.js";
 import { sendBookingStatusEmail } from "../lib/emailService.js";
-import { shopNow, isValidDateKey } from "../lib/availability.js";
+import { shopNow, isValidDateKey, SHOP_TIME_ZONE } from "../lib/availability.js";
 
 const router = express.Router();
 
@@ -1135,6 +1135,295 @@ router.delete("/staff/:id", auth, requireAdmin, async (req, res, next) => {
     }
 
     res.json({ message: "Deleted" });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/analytics", auth, requireAdmin, async (req, res, next) => {
+  try {
+    const validRanges = ["7", "30", "90", "all"];
+    const range = req.query.range;
+    if (!validRanges.includes(range)) {
+      res.status(400).json({ error: "range must be one of: 7, 30, 90, all" });
+      return;
+    }
+
+    const tz = SHOP_TIME_ZONE;
+    const isAll = range === "all";
+    const days = isAll ? null : parseInt(range, 10);
+
+    const dateFilter = isAll
+      ? ""
+      : `AND b.appointment_date >= (current_date AT TIME ZONE $TZ - interval '${days - 1} days')::date`;
+
+    const dateFilterDR = isAll
+      ? ""
+      : `AND dr.created_at >= (current_date AT TIME ZONE $TZ - interval '${days - 1} days')::date`;
+
+    const dateFilterCM = isAll
+      ? ""
+      : `AND cm.created_at >= ((current_date AT TIME ZONE $TZ - interval '${days - 1} days')::date)::timestamptz`;
+
+    function injectTZ(sql) {
+      return sql.replace(/\$TZ/g, `'${tz}'`);
+    }
+
+    const kpiSQL = injectTZ(`
+      SELECT
+        count(*)::int AS total_bookings,
+        count(*) FILTER (WHERE b.status = 'completed')::int AS completed_bookings,
+        count(*) FILTER (WHERE b.status = 'cancelled')::int AS cancelled_bookings,
+        count(*) FILTER (WHERE b.status = 'pending')::int AS pending_bookings
+      FROM bookings b
+      WHERE 1=1 ${dateFilter}
+    `);
+
+    const revenueSQL = injectTZ(`
+      SELECT COALESCE(SUM((s.est_price_min + s.est_price_max) / 2.0), 0)::float8 AS estimated_revenue
+      FROM bookings b
+      JOIN booking_services bs ON bs.booking_id = b.id
+      JOIN services s ON s.id = bs.service_id
+      WHERE b.status = 'completed' ${dateFilter}
+    `);
+
+    const newCustomersSQL = injectTZ(`
+      SELECT count(DISTINCT e.email)::int AS new_customers
+      FROM (
+        SELECT lower(customer_email) AS email, min(appointment_date) AS first_date
+        FROM bookings
+        GROUP BY lower(customer_email)
+      ) e
+      WHERE 1=1
+      ${isAll ? "" : `AND e.first_date >= (current_date AT TIME ZONE '${tz}' - interval '${days - 1} days')::date`}
+    `);
+
+    const repeatCustomersSQL = injectTZ(`
+      SELECT count(DISTINCT sub.email)::int AS repeat_customers
+      FROM (
+        SELECT lower(customer_email) AS email
+        FROM bookings
+        GROUP BY lower(customer_email)
+        HAVING count(*) >= 2
+      ) sub
+      WHERE EXISTS (
+        SELECT 1 FROM bookings b2
+        WHERE lower(b2.customer_email) = sub.email
+        ${isAll ? "" : `AND b2.appointment_date >= (current_date AT TIME ZONE '${tz}' - interval '${days - 1} days')::date`}
+      )
+    `);
+
+    const statusBreakdownSQL = injectTZ(`
+      SELECT sv.status, count(b.id)::int AS count
+      FROM (VALUES ('pending'), ('confirmed'), ('completed'), ('cancelled')) AS sv(status)
+      LEFT JOIN bookings b ON b.status = sv.status ${dateFilter}
+      GROUP BY sv.status
+    `);
+
+    const topServicesSQL = injectTZ(`
+      SELECT s.name,
+             count(DISTINCT bs.booking_id)::int AS booking_count,
+             COALESCE(SUM((s.est_price_min + s.est_price_max) / 2.0) FILTER (WHERE b.status = 'completed'), 0)::float8 AS estimated_revenue
+      FROM booking_services bs
+      JOIN services s ON s.id = bs.service_id
+      JOIN bookings b ON b.id = bs.booking_id
+      WHERE 1=1 ${dateFilter}
+      GROUP BY s.name
+      ORDER BY booking_count DESC
+      LIMIT 8
+    `);
+
+    const byWeekdaySQL = injectTZ(`
+      SELECT
+        EXTRACT(ISODOW FROM b.appointment_date)::int AS dow,
+        count(*)::int AS count
+      FROM bookings b
+      WHERE 1=1 ${dateFilter}
+      GROUP BY dow
+      ORDER BY dow
+    `);
+
+    const byHourSQL = injectTZ(`
+      SELECT
+        EXTRACT(HOUR FROM b.appointment_time)::int AS hour,
+        count(*)::int AS count
+      FROM bookings b
+      WHERE 1=1 ${dateFilter}
+      GROUP BY hour
+      ORDER BY hour
+    `);
+
+    const funnelSQL = injectTZ(`
+      SELECT
+        (SELECT count(*)::int FROM diagnosis_requests dr WHERE 1=1 ${dateFilterDR}) AS estimates_created,
+        (SELECT count(*)::int FROM bookings b WHERE b.diagnosis_request_id IS NOT NULL ${dateFilter}) AS estimates_converted
+    `);
+
+    const topSystemsSQL = injectTZ(`
+      SELECT dc.system, count(*)::int AS count
+      FROM diagnosis_request_codes drc
+      JOIN diagnostic_codes dc ON dc.id = drc.diagnostic_code_id
+      JOIN diagnosis_requests dr ON dr.id = drc.diagnosis_request_id
+      WHERE drc.relevance_rank = 1
+        AND dc.system IS NOT NULL
+        ${dateFilterDR}
+      GROUP BY dc.system
+      ORDER BY count DESC
+      LIMIT 5
+    `);
+
+    const topMakesSQL = injectTZ(`
+      SELECT upper(b.vehicle_make) AS make, count(*)::int AS count
+      FROM bookings b
+      WHERE 1=1 ${dateFilter}
+      GROUP BY upper(b.vehicle_make)
+      ORDER BY count DESC
+      LIMIT 5
+    `);
+
+    const messagesSQL = injectTZ(`
+      SELECT
+        count(*)::int AS total,
+        count(*) FILTER (WHERE cm.is_read = false)::int AS unread
+      FROM contact_messages cm
+      WHERE 1=1 ${dateFilterCM}
+    `);
+
+    let trendSQL;
+    if (isAll) {
+      trendSQL = injectTZ(`
+        SELECT
+          to_char(date_trunc('week', d.d)::date, 'YYYY-MM-DD') AS date,
+          count(b.id)::int AS total,
+          count(b.id) FILTER (WHERE b.status = 'completed')::int AS completed
+        FROM (
+          SELECT generate_series(
+            (SELECT COALESCE(min(appointment_date), current_date) FROM bookings),
+            (current_date AT TIME ZONE '${tz}')::date,
+            interval '1 day'
+          )::date AS d
+        ) d
+        LEFT JOIN bookings b ON b.appointment_date = d.d
+        GROUP BY date_trunc('week', d.d)::date
+        ORDER BY date_trunc('week', d.d)::date
+      `);
+    } else {
+      trendSQL = injectTZ(`
+        SELECT
+          to_char(d.d::date, 'YYYY-MM-DD') AS date,
+          count(b.id)::int AS total,
+          count(b.id) FILTER (WHERE b.status = 'completed')::int AS completed
+        FROM generate_series(
+          (current_date AT TIME ZONE '${tz}' - interval '${days - 1} days')::date,
+          (current_date AT TIME ZONE '${tz}')::date,
+          interval '1 day'
+        ) AS d(d)
+        LEFT JOIN bookings b ON b.appointment_date = d.d::date
+        GROUP BY d.d::date
+        ORDER BY d.d::date
+      `);
+    }
+
+    const [
+      kpiRes, revenueRes, newCustRes, repeatCustRes,
+      statusRes, topSvcRes, weekdayRes, hourRes,
+      funnelRes, systemsRes, makesRes, messagesRes, trendRes,
+    ] = await Promise.all([
+      query(kpiSQL),
+      query(revenueSQL),
+      query(newCustomersSQL),
+      query(repeatCustomersSQL),
+      query(statusBreakdownSQL),
+      query(topServicesSQL),
+      query(byWeekdaySQL),
+      query(byHourSQL),
+      query(funnelSQL),
+      query(topSystemsSQL),
+      query(topMakesSQL),
+      query(messagesSQL),
+      query(trendSQL),
+    ]);
+
+    const kpi = kpiRes.rows[0];
+    const total = kpi.total_bookings;
+    const completed = kpi.completed_bookings;
+    const cancelled = kpi.cancelled_bookings;
+    const revenue = revenueRes.rows[0].estimated_revenue;
+
+    const completionRate = total > 0 ? Math.round((completed / total) * 1000) / 10 : 0;
+    const cancellationRate = total > 0 ? Math.round((cancelled / total) * 1000) / 10 : 0;
+
+    const rangeDays = isAll
+      ? Math.max(1, trendRes.rows.length * 7)
+      : days;
+    const averageBookingsPerDay = Math.round((total / rangeDays) * 10) / 10;
+
+    const dayNames = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    const byWeekday = dayNames.map((name, i) => {
+      const found = weekdayRes.rows.find((r) => r.dow === i + 1);
+      return { day: name, count: found ? found.count : 0 };
+    });
+
+    const byHour = [];
+    for (let h = 0; h < 24; h++) {
+      const found = hourRes.rows.find((r) => r.hour === h);
+      byHour.push({ hour: h, count: found ? found.count : 0 });
+    }
+
+    const funnel = funnelRes.rows[0];
+    const estimatesCreated = funnel.estimates_created;
+    const estimatesConverted = funnel.estimates_converted;
+    const conversionRate = estimatesCreated > 0
+      ? Math.round((estimatesConverted / estimatesCreated) * 1000) / 10
+      : 0;
+
+    res.json({
+      kpis: {
+        totalBookings: total,
+        completedBookings: completed,
+        cancelledBookings: cancelled,
+        pendingBookings: kpi.pending_bookings,
+        completionRate,
+        cancellationRate,
+        averageBookingsPerDay,
+        newCustomers: newCustRes.rows[0].new_customers,
+        repeatCustomers: repeatCustRes.rows[0].repeat_customers,
+        estimatedRevenue: Math.round(revenue * 100) / 100,
+      },
+      trend: trendRes.rows.map((r) => ({
+        date: r.date,
+        total: r.total,
+        completed: r.completed,
+      })),
+      statusBreakdown: statusRes.rows.map((r) => ({
+        status: r.status,
+        count: r.count,
+      })),
+      topServices: topSvcRes.rows.map((r) => ({
+        name: r.name,
+        bookingCount: r.booking_count,
+        estimatedRevenue: Math.round(r.estimated_revenue * 100) / 100,
+      })),
+      byWeekday,
+      byHour,
+      funnel: {
+        estimatesCreated,
+        estimatesConvertedToBooking: estimatesConverted,
+        conversionRate,
+      },
+      topDiagnosedSystems: systemsRes.rows.map((r) => ({
+        system: r.system,
+        count: r.count,
+      })),
+      topVehicleMakes: makesRes.rows.map((r) => ({
+        make: r.make,
+        count: r.count,
+      })),
+      messages: {
+        total: messagesRes.rows[0].total,
+        unread: messagesRes.rows[0].unread,
+      },
+    });
   } catch (error) {
     next(error);
   }

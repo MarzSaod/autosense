@@ -1,0 +1,39 @@
+import Card from '../../components/ui/Card.jsx'
+
+export default function TopMakesChart({ data }) {
+  if (!data || data.length === 0) {
+    return (
+      <Card>
+        <h3 className="text-base font-semibold text-navy mb-4">Top Vehicle Makes</h3>
+        <p className="text-sm text-muted text-center py-8">No data for this period</p>
+      </Card>
+    )
+  }
+
+  const maxCount = Math.max(...data.map((d) => d.count), 1)
+
+  return (
+    <Card>
+      <h3 className="text-base font-semibold text-navy mb-4">Top Vehicle Makes</h3>
+      <div className="flex flex-col gap-3">
+        {data.map((d) => (
+          <div key={d.make}>
+            <div className="flex justify-between mb-1 text-sm">
+              <span className="text-navy font-medium">{d.make}</span>
+              <span className="text-muted">{d.count}</span>
+            </div>
+            <div className="h-2 bg-surface rounded-full overflow-hidden">
+              <div
+                className="h-full rounded-full bg-navy-soft"
+                style={{
+                  width: `${(d.count / maxCount) * 100}%`,
+                  transition: 'width 0.3s ease',
+                }}
+              />
+            </div>
+          </div>
+        ))}
+      </div>
+    </Card>
+  )
+}

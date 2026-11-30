@@ -58,6 +58,7 @@
 import http from "node:http";
 import https from "node:https";
 import { URL } from "node:url";
+import pg from "pg";
 
 // Local by default: a bare `node full-flow.test.js` must never write test
 // bookings into the live database.  backend/src/server.js listens on
@@ -1400,6 +1401,27 @@ async function main() {
   console.log(`  Frontend: ${FRONTEND}`);
   console.log(`  Shop date (${SHOP_TZ}): ${shopTodayKey()}`);
   console.log(`  Started:  ${new Date().toISOString()}`);
+
+  if (isLocalTarget(API)) {
+    const dbUrl = process.env.DATABASE_URL || "postgres://postgres:1q2w3e@localhost:5432/autosense";
+    const pool = new pg.Pool({ connectionString: dbUrl });
+    try {
+      await pool.query("DELETE FROM booking_services WHERE booking_id IN (SELECT id FROM bookings WHERE customer_email LIKE 'e2e-%@test.com')");
+      await pool.query("DELETE FROM bookings WHERE customer_email LIKE 'e2e-%@test.com'");
+      await pool.query("DELETE FROM contact_messages WHERE email = 'e2e-contact-test@test.com'");
+      const descriptions = [
+        ...DIAGNOSIS_CASES.map((c) => c.description),
+        LINKED_DIAGNOSIS_DESCRIPTION,
+      ];
+      const placeholders = descriptions.map((_, i) => `$${i + 1}`).join(", ");
+      await pool.query(`DELETE FROM diagnosis_request_codes WHERE diagnosis_request_id IN (SELECT id FROM diagnosis_requests WHERE customer_description IN (${placeholders}))`, descriptions);
+      await pool.query(`DELETE FROM diagnosis_requests WHERE customer_description IN (${placeholders})`, descriptions);
+      console.log(`  ${C.green}Cleaned up leftover data from previous local runs.${C.reset}`);
+    } catch (e) {
+      console.log(`  ${C.yellow}Cleanup warning: ${e.message}${C.reset}`);
+    }
+    await pool.end();
+  }
 
   const groups = [
     group1, group2, group3, group4, group5, group6, group7,

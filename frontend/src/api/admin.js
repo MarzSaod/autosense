@@ -194,3 +194,8 @@ export async function getActivity() {
   const data = await request('GET', '/api/admin/activity')
   return toCamel(data)
 }
+
+export async function getAnalytics(range) {
+  const data = await request('GET', `/api/admin/analytics?range=${range}`)
+  return data
+}

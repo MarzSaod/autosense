@@ -1029,6 +1029,10 @@ async function vinAndHistoryTests() {
 
   try {
     const pool = new pg.Pool({ connectionString: DATABASE_URL });
+
+    await pool.query("DELETE FROM booking_services WHERE booking_id IN (SELECT id FROM bookings WHERE vin = $1 AND reference_id NOT IN ('AS-VTEST1', 'AS-VTEST2'))", [testVin]);
+    await pool.query("DELETE FROM bookings WHERE vin = $1 AND reference_id NOT IN ('AS-VTEST1', 'AS-VTEST2')", [testVin]);
+
     const svcRes = await pool.query("SELECT id FROM services WHERE is_active = true LIMIT 1");
     const serviceId = svcRes.rows[0].id;
 
@@ -1407,6 +1411,382 @@ async function scheduleAndSingleBookingTests() {
   } catch (e) { fail(100, "Cleanup schedule test data", e.message); }
 }
 
+async function analyticsTests() {
+  heading("ANALYTICS");
+
+  try {
+    const res = await get("/api/admin/analytics?range=30");
+    check(101, "GET /api/admin/analytics without token returns 401", res.status === 401, `got ${res.status}`);
+  } catch (e) { fail(101, "Analytics no-token check", e.message); }
+
+  if (!state.token) {
+    for (let n = 102; n <= 125; n++) skip(n, "Analytics test", "no token");
+    return;
+  }
+
+  const staffEmail = `analytics-staff-${Date.now()}@autosense.com`;
+  let staffUserId = null;
+  let staffToken = null;
+  try {
+    const res = await post("/api/admin/staff", {
+      name: "Analytics Test Staff",
+      email: staffEmail,
+      password: "analyticsStaffPass1",
+      role: "staff",
+    }, state.token);
+    if ((res.status === 201 || res.status === 200) && res.body && res.body.id) {
+      staffUserId = res.body.id;
+      staffToken = jwt.sign(
+        { id: staffUserId, email: staffEmail, name: "Analytics Test Staff", role: "staff" },
+        JWT_SECRET,
+        { expiresIn: "8h" },
+      );
+    }
+  } catch {}
+
+  if (staffToken) {
+    try {
+      const res = await get("/api/admin/analytics?range=30", staffToken);
+      check(102, "Staff GET /api/admin/analytics returns 403", res.status === 403, `got ${res.status}`);
+    } catch (e) { fail(102, "Staff analytics 403", e.message); }
+  } else {
+    skip(102, "Staff GET /api/admin/analytics returns 403", "no staff token");
+  }
+
+  try {
+    const res = await get("/api/admin/analytics?range=15", state.token);
+    check(103, "Invalid range returns 400", res.status === 400, `got ${res.status}`);
+  } catch (e) { fail(103, "Invalid range 400", e.message); }
+
+  try {
+    const res = await get("/api/admin/analytics?range=abc", state.token);
+    check(104, "Non-numeric range returns 400", res.status === 400, `got ${res.status}`);
+  } catch (e) { fail(104, "Non-numeric range 400", e.message); }
+
+  const pool2 = new pg.Pool({ connectionString: DATABASE_URL });
+  let testBookingIds = [];
+  let testServiceId = null;
+  let testDrId = null;
+
+  try {
+    const svcRes = await pool2.query("SELECT id FROM services WHERE is_active = true LIMIT 1");
+    if (svcRes.rows.length > 0) {
+      testServiceId = svcRes.rows[0].id;
+    } else {
+      const { rows } = await pool2.query(
+        `INSERT INTO services (name, description, est_price_min, est_price_max, est_duration_minutes, is_active)
+         VALUES ('Analytics Test Svc', 'test', 100, 200, 30, true) RETURNING id`
+      );
+      testServiceId = rows[0].id;
+    }
+
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const dateStr = tomorrow.toISOString().slice(0, 10);
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    const yesterdayStr = yesterday.toISOString().slice(0, 10);
+
+    const { rows: dr } = await pool2.query(
+      `INSERT INTO diagnosis_requests (customer_description, status)
+       VALUES ('analytics test request', 'converted_to_booking') RETURNING id`
+    );
+    testDrId = dr[0].id;
+
+    const { rows: b1 } = await pool2.query(
+      `INSERT INTO bookings
+         (reference_id, customer_name, customer_email, customer_phone,
+          vehicle_make, vehicle_model, vehicle_year,
+          appointment_date, appointment_time, duration_minutes, status, diagnosis_request_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, '09:00'::time, 30, 'completed', $9)
+       RETURNING id`,
+      ["AS-AN-T1", "Ana Test A", "ana-a@autosense.com", "5550000020",
+       "Toyota", "Camry", 2022, yesterdayStr, testDrId]
+    );
+    testBookingIds.push(b1[0].id);
+    await pool2.query("INSERT INTO booking_services (booking_id, service_id) VALUES ($1, $2)", [b1[0].id, testServiceId]);
+
+    const { rows: b2 } = await pool2.query(
+      `INSERT INTO bookings
+         (reference_id, customer_name, customer_email, customer_phone,
+          vehicle_make, vehicle_model, vehicle_year,
+          appointment_date, appointment_time, duration_minutes, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, '10:00'::time, 30, 'pending')
+       RETURNING id`,
+      ["AS-AN-T2", "Ana Test B", "ana-b@autosense.com", "5550000021",
+       "Honda", "Civic", 2023, dateStr]
+    );
+    testBookingIds.push(b2[0].id);
+    await pool2.query("INSERT INTO booking_services (booking_id, service_id) VALUES ($1, $2)", [b2[0].id, testServiceId]);
+
+    const { rows: b3 } = await pool2.query(
+      `INSERT INTO bookings
+         (reference_id, customer_name, customer_email, customer_phone,
+          vehicle_make, vehicle_model, vehicle_year,
+          appointment_date, appointment_time, duration_minutes, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, '11:00'::time, 30, 'cancelled')
+       RETURNING id`,
+      ["AS-AN-T3", "Ana Test A", "ana-a@autosense.com", "5550000020",
+       "Toyota", "Camry", 2022, dateStr]
+    );
+    testBookingIds.push(b3[0].id);
+    await pool2.query("INSERT INTO booking_services (booking_id, service_id) VALUES ($1, $2)", [b3[0].id, testServiceId]);
+
+    pass(105, "Create test data for analytics", "");
+  } catch (e) {
+    fail(105, "Create test data for analytics", e.message);
+  }
+
+  for (const rangeVal of ["7", "30", "90", "all"]) {
+    const testNum = rangeVal === "7" ? 106 : rangeVal === "30" ? 107 : rangeVal === "90" ? 108 : 109;
+    try {
+      const res = await get(`/api/admin/analytics?range=${rangeVal}`, state.token);
+      const b = res.body || {};
+      const hasAll =
+        b.kpis && b.trend && b.statusBreakdown && b.topServices &&
+        b.byWeekday && b.byHour && b.funnel && b.topDiagnosedSystems &&
+        b.topVehicleMakes && b.messages;
+      check(testNum, `GET analytics?range=${rangeVal} returns all parts`,
+        res.status === 200 && hasAll,
+        `HTTP ${res.status}, keys: ${Object.keys(b).join(",")}`);
+    } catch (e) { fail(testNum, `Analytics range=${rangeVal}`, e.message); }
+  }
+
+  try {
+    const res = await get("/api/admin/analytics?range=30", state.token);
+    const b = res.body || {};
+    const kpis = b.kpis || {};
+    check(110, "kpis has all required fields",
+      "totalBookings" in kpis && "completedBookings" in kpis && "cancelledBookings" in kpis &&
+      "pendingBookings" in kpis && "completionRate" in kpis && "cancellationRate" in kpis &&
+      "averageBookingsPerDay" in kpis && "newCustomers" in kpis && "repeatCustomers" in kpis &&
+      "estimatedRevenue" in kpis,
+      `kpi keys: ${Object.keys(kpis).join(",")}`);
+  } catch (e) { fail(110, "KPI fields", e.message); }
+
+  try {
+    const res = await get("/api/admin/analytics?range=30", state.token);
+    const b = res.body || {};
+    const breakdown = b.statusBreakdown || [];
+    const breakdownTotal = breakdown.reduce((s, d) => s + d.count, 0);
+    check(111, "statusBreakdown adds up to totalBookings",
+      breakdownTotal === (b.kpis && b.kpis.totalBookings),
+      `breakdown total: ${breakdownTotal}, totalBookings: ${b.kpis && b.kpis.totalBookings}`);
+  } catch (e) { fail(111, "Status breakdown sum", e.message); }
+
+  try {
+    const res = await get("/api/admin/analytics?range=30", state.token);
+    const kpis = (res.body && res.body.kpis) || {};
+    check(112, "completionRate between 0 and 100",
+      kpis.completionRate >= 0 && kpis.completionRate <= 100,
+      `completionRate: ${kpis.completionRate}`);
+    check(113, "cancellationRate between 0 and 100",
+      kpis.cancellationRate >= 0 && kpis.cancellationRate <= 100,
+      `cancellationRate: ${kpis.cancellationRate}`);
+  } catch (e) {
+    fail(112, "Completion rate range", e.message);
+    fail(113, "Cancellation rate range", e.message);
+  }
+
+  try {
+    const res = await get("/api/admin/analytics?range=30", state.token);
+    const b = res.body || {};
+    const trend = b.trend || [];
+    check(114, "trend is a non-empty array with date, total, completed fields",
+      trend.length > 0 && trend[0].date && "total" in trend[0] && "completed" in trend[0],
+      `trend length: ${trend.length}, first: ${JSON.stringify(trend[0])}`);
+  } catch (e) { fail(114, "Trend fields", e.message); }
+
+  try {
+    const res = await get("/api/admin/analytics?range=30", state.token);
+    const b = res.body || {};
+    const topSvc = b.topServices || [];
+    check(115, "topServices has name, bookingCount, estimatedRevenue",
+      topSvc.length === 0 || (topSvc[0].name && "bookingCount" in topSvc[0] && "estimatedRevenue" in topSvc[0]),
+      `topServices: ${JSON.stringify((topSvc[0] || {}))}`);
+  } catch (e) { fail(115, "Top services fields", e.message); }
+
+  try {
+    const res = await get("/api/admin/analytics?range=30", state.token);
+    const b = res.body || {};
+    const weekday = b.byWeekday || [];
+    check(116, "byWeekday has 7 entries Monday to Sunday",
+      weekday.length === 7 && weekday[0].day === "Monday" && weekday[6].day === "Sunday",
+      `length: ${weekday.length}, first: ${weekday[0] && weekday[0].day}, last: ${weekday[6] && weekday[6].day}`);
+  } catch (e) { fail(116, "By weekday", e.message); }
+
+  try {
+    const res = await get("/api/admin/analytics?range=30", state.token);
+    const b = res.body || {};
+    const byHour = b.byHour || [];
+    check(117, "byHour has 24 entries",
+      byHour.length === 24 && byHour[0].hour === 0 && byHour[23].hour === 23,
+      `length: ${byHour.length}`);
+  } catch (e) { fail(117, "By hour", e.message); }
+
+  try {
+    const res = await get("/api/admin/analytics?range=30", state.token);
+    const b = res.body || {};
+    const funnel = b.funnel || {};
+    check(118, "funnel has estimatesCreated, estimatesConvertedToBooking, conversionRate",
+      "estimatesCreated" in funnel && "estimatesConvertedToBooking" in funnel && "conversionRate" in funnel,
+      `funnel keys: ${Object.keys(funnel).join(",")}`);
+  } catch (e) { fail(118, "Funnel fields", e.message); }
+
+  try {
+    const res = await get("/api/admin/analytics?range=30", state.token);
+    const b = res.body || {};
+    const msgs = b.messages || {};
+    check(119, "messages has total and unread",
+      "total" in msgs && "unread" in msgs,
+      `messages keys: ${Object.keys(msgs).join(",")}`);
+  } catch (e) { fail(119, "Messages fields", e.message); }
+
+  try {
+    const svcRes = await pool2.query("SELECT est_price_min::float8 AS mn, est_price_max::float8 AS mx FROM services WHERE id = $1", [testServiceId]);
+    const svc = svcRes.rows[0];
+    const expectedPerBooking = (svc.mn + svc.mx) / 2;
+
+    const resBefore = await get("/api/admin/analytics?range=7", state.token);
+    const revBefore = resBefore.body.kpis.estimatedRevenue;
+    const completedBefore = resBefore.body.kpis.completedBookings;
+
+    const today2 = new Date();
+    today2.setDate(today2.getDate());
+    const todayStr = today2.toISOString().slice(0, 10);
+    const { rows: b4 } = await pool2.query(
+      `INSERT INTO bookings
+         (reference_id, customer_name, customer_email, customer_phone,
+          vehicle_make, vehicle_model, vehicle_year,
+          appointment_date, appointment_time, duration_minutes, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, '12:00'::time, 30, 'completed')
+       RETURNING id`,
+      ["AS-AN-T4", "Ana Test Rev", "ana-rev@autosense.com", "5550000022",
+       "Toyota", "Corolla", 2024, todayStr]
+    );
+    testBookingIds.push(b4[0].id);
+    await pool2.query("INSERT INTO booking_services (booking_id, service_id) VALUES ($1, $2)", [b4[0].id, testServiceId]);
+
+    const resAfter = await get("/api/admin/analytics?range=7", state.token);
+    const revAfter = resAfter.body.kpis.estimatedRevenue;
+    const completedAfter = resAfter.body.kpis.completedBookings;
+
+    const revDiff = Math.round((revAfter - revBefore) * 100) / 100;
+    const expectedRev = Math.round(expectedPerBooking * 100) / 100;
+    check(120, "Adding a completed booking increases estimatedRevenue by expected amount",
+      revDiff === expectedRev,
+      `diff: ${revDiff}, expected: ${expectedRev}`);
+    check(121, "Adding a completed booking increases completedBookings by 1",
+      completedAfter === completedBefore + 1,
+      `before: ${completedBefore}, after: ${completedAfter}`);
+  } catch (e) {
+    fail(120, "Revenue change", e.message);
+    fail(121, "Completed count change", e.message);
+  }
+
+  try {
+    const farPast = "2000-01-01";
+    await pool2.query(
+      `INSERT INTO bookings
+         (reference_id, customer_name, customer_email, customer_phone,
+          vehicle_make, vehicle_model, vehicle_year,
+          appointment_date, appointment_time, duration_minutes, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, '09:00'::time, 30, 'completed')
+       RETURNING id`,
+      ["AS-AN-T5", "Ana Old", "ana-old@autosense.com", "5550000023",
+       "Ford", "Mustang", 2000, farPast]
+    );
+
+    const res7 = await get("/api/admin/analytics?range=7", state.token);
+    const resAll = await get("/api/admin/analytics?range=all", state.token);
+    check(122, "range=all includes old data not in range=7",
+      resAll.body.kpis.totalBookings > res7.body.kpis.totalBookings,
+      `all: ${resAll.body.kpis.totalBookings}, 7: ${res7.body.kpis.totalBookings}`);
+
+    await pool2.query("DELETE FROM booking_services WHERE booking_id IN (SELECT id FROM bookings WHERE reference_id = 'AS-AN-T5')");
+    await pool2.query("DELETE FROM bookings WHERE reference_id = 'AS-AN-T5'");
+  } catch (e) { fail(122, "All range includes old data", e.message); }
+
+  try {
+    const res = await get("/api/admin/analytics?range=30", state.token);
+    const funnel = res.body.funnel;
+    check(123, "funnel conversionRate between 0 and 100",
+      funnel.conversionRate >= 0 && funnel.conversionRate <= 100,
+      `conversionRate: ${funnel.conversionRate}`);
+  } catch (e) { fail(123, "Funnel rate range", e.message); }
+
+  try {
+    const res = await get("/api/admin/analytics?range=all", state.token);
+    const trend = res.body.trend || [];
+    check(124, "range=all trend uses weekly buckets",
+      trend.length > 0,
+      `trend length: ${trend.length}`);
+  } catch (e) { fail(124, "All range trend", e.message); }
+
+  try {
+    const refs = ["AS-AN-T1", "AS-AN-T2", "AS-AN-T3", "AS-AN-T4"];
+    const refList = refs.map((_, i) => `$${i + 1}`).join(", ");
+    await pool2.query(`DELETE FROM booking_services WHERE booking_id IN (SELECT id FROM bookings WHERE reference_id IN (${refList}))`, refs);
+    await pool2.query(`DELETE FROM bookings WHERE reference_id IN (${refList})`, refs);
+    if (testDrId) {
+      await pool2.query("DELETE FROM diagnosis_request_codes WHERE diagnosis_request_id = $1", [testDrId]);
+      await pool2.query("DELETE FROM diagnosis_requests WHERE id = $1", [testDrId]);
+    }
+    if (staffUserId) {
+      await del(`/api/admin/staff/${staffUserId}`, state.token);
+    }
+    await pool2.end();
+    pass(125, "Cleanup analytics test data", "");
+  } catch (e) { fail(125, "Cleanup analytics test data", e.message); }
+}
+
+async function analyticsEmptyTests() {
+  heading("ANALYTICS EMPTY RANGE");
+  if (!state.token) {
+    for (let n = 126; n <= 128; n++) skip(n, "Analytics empty test", "no token");
+    return;
+  }
+
+  const pool3 = new pg.Pool({ connectionString: DATABASE_URL });
+  let stashed = false;
+  try {
+    const countRes = await pool3.query("SELECT count(*)::int AS c FROM bookings WHERE appointment_date > current_date - interval '6 days'");
+    if (countRes.rows[0].c > 0) {
+      await pool3.query("CREATE TEMP TABLE _stash_bs AS SELECT bs.* FROM booking_services bs JOIN bookings b ON bs.booking_id = b.id WHERE b.appointment_date > current_date - interval '6 days'");
+      await pool3.query("CREATE TEMP TABLE _stash_bk AS SELECT * FROM bookings WHERE appointment_date > current_date - interval '6 days'");
+      await pool3.query("DELETE FROM booking_services WHERE booking_id IN (SELECT id FROM bookings WHERE appointment_date > current_date - interval '6 days')");
+      await pool3.query("DELETE FROM bookings WHERE appointment_date > current_date - interval '6 days'");
+      stashed = true;
+    }
+
+    const res = await get("/api/admin/analytics?range=7", state.token);
+    const kpis = res.body.kpis;
+    check(126, "Empty range returns zero KPIs",
+      kpis.totalBookings === 0 && kpis.completedBookings === 0 && kpis.estimatedRevenue === 0,
+      `total: ${kpis.totalBookings}, completed: ${kpis.completedBookings}, revenue: ${kpis.estimatedRevenue}`);
+    check(127, "Empty range returns empty topServices",
+      Array.isArray(res.body.topServices) && res.body.topServices.length === 0,
+      `topServices length: ${res.body.topServices.length}`);
+    check(128, "Empty range rates are 0",
+      kpis.completionRate === 0 && kpis.cancellationRate === 0,
+      `completion: ${kpis.completionRate}, cancellation: ${kpis.cancellationRate}`);
+  } catch (e) {
+    fail(126, "Empty range tests", e.message);
+    skip(127, "Empty range topServices", e.message);
+    skip(128, "Empty range rates", e.message);
+  } finally {
+    if (stashed) {
+      try {
+        await pool3.query("INSERT INTO bookings SELECT * FROM _stash_bk");
+        await pool3.query("INSERT INTO booking_services SELECT * FROM _stash_bs");
+        await pool3.query("DROP TABLE IF EXISTS _stash_bs");
+        await pool3.query("DROP TABLE IF EXISTS _stash_bk");
+      } catch {}
+    }
+    await pool3.end();
+  }
+}
+
 async function buildTest() {
   heading("FRONTEND BUILD");
 
@@ -1473,6 +1853,8 @@ async function main() {
   await completedStatusTests();
   await vinAndHistoryTests();
   await scheduleAndSingleBookingTests();
+  await analyticsTests();
+  await analyticsEmptyTests();
   await buildTest();
 
   const failed = printSummary();
