@@ -7,6 +7,21 @@ import { sendBookingStatusEmail } from "../lib/emailService.js";
 
 const router = express.Router();
 
+const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/;
+
+function normalizeVin(raw) {
+  if (raw === undefined || raw === null || raw === "") return null;
+  return String(raw).replace(/\s/g, "").toUpperCase();
+}
+
+function validateVin(vin) {
+  if (vin === null) return null;
+  if (!VIN_PATTERN.test(vin)) {
+    return "VIN must be exactly 17 characters (A-Z, 0-9, excluding I, O, Q).";
+  }
+  return null;
+}
+
 function requireAdmin(req, res, next) {
   if (req.user.role !== "admin") {
     res.status(403).json({ error: "Admin access required" });
@@ -307,7 +322,7 @@ router.get("/bookings", auth, async (req, res, next) => {
       query(`SELECT count(*)::int AS total FROM bookings b ${where}`, values),
       query(
         `SELECT b.id, b.customer_name, b.customer_email, b.customer_phone,
-                b.vehicle_make, b.vehicle_model, b.vehicle_year,
+                b.vehicle_make, b.vehicle_model, b.vehicle_year, b.vin,
                 to_char(b.appointment_date, 'YYYY-MM-DD') AS appointment_date,
                 b.appointment_time::text AS appointment_time,
                 b.status, b.notes, b.reference_id, b.created_at,
@@ -350,6 +365,15 @@ router.put("/bookings/:id", auth, async (req, res, next) => {
       return;
     }
 
+    const vin = req.body.vin !== undefined ? normalizeVin(req.body.vin) : undefined;
+    if (vin !== undefined) {
+      const vinError = validateVin(vin);
+      if (vinError) {
+        res.status(400).json({ error: vinError });
+        return;
+      }
+    }
+
     const sets = [];
     const values = [];
     let idx = 1;
@@ -366,6 +390,12 @@ router.put("/bookings/:id", auth, async (req, res, next) => {
       idx += 1;
     }
 
+    if (vin !== undefined) {
+      sets.push(`vin = $${idx}`);
+      values.push(vin);
+      idx += 1;
+    }
+
     if (sets.length === 0) {
       res.status(400).json({ error: "No fields to update" });
       return;
@@ -377,7 +407,7 @@ router.put("/bookings/:id", auth, async (req, res, next) => {
     const { rows } = await query(
       `UPDATE bookings SET ${sets.join(", ")} WHERE id = $${idx}
        RETURNING id, customer_name, customer_email, customer_phone,
-                 vehicle_make, vehicle_model, vehicle_year,
+                 vehicle_make, vehicle_model, vehicle_year, vin,
                  to_char(appointment_date, 'YYYY-MM-DD') AS appointment_date,
                  appointment_time::text AS appointment_time,
                  status, notes, reference_id, created_at`,
@@ -395,6 +425,249 @@ router.put("/bookings/:id", auth, async (req, res, next) => {
     }
 
     res.json({ ...rows[0], emailSent });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/history/search", auth, async (req, res, next) => {
+  try {
+    const raw = (req.query.q || "").trim();
+    if (!raw) {
+      res.json({ vehicles: [], customers: [] });
+      return;
+    }
+
+    const normalized = raw.replace(/\s/g, "").toUpperCase();
+    const isVin = VIN_PATTERN.test(normalized);
+    const digitsOnly = raw.replace(/\D/g, "");
+
+    let vehicles = [];
+    let customers = [];
+
+    if (isVin) {
+      const { rows } = await query(
+        `SELECT vin, lower(customer_email) AS email,
+                vehicle_make AS make, vehicle_model AS model, vehicle_year AS year,
+                count(*)::int AS visit_count,
+                max(appointment_date) AS last_visit
+           FROM bookings
+          WHERE vin = $1
+          GROUP BY vin, lower(customer_email), vehicle_make, vehicle_model, vehicle_year
+          ORDER BY last_visit DESC
+          LIMIT 25`,
+        [normalized]
+      );
+      vehicles = rows;
+    } else {
+      const { rows: vRows } = await query(
+        `SELECT vin, lower(customer_email) AS email,
+                vehicle_make AS make, vehicle_model AS model, vehicle_year AS year,
+                count(*)::int AS visit_count,
+                max(appointment_date) AS last_visit
+           FROM bookings
+          WHERE lower(customer_email) = lower($1)
+             OR customer_phone IS NOT NULL AND regexp_replace(customer_phone, '\\D', '', 'g') LIKE '%' || $2 || '%'
+             OR customer_name ILIKE '%' || $3 || '%'
+          GROUP BY vin, lower(customer_email), vehicle_make, vehicle_model, vehicle_year
+          ORDER BY last_visit DESC
+          LIMIT 25`,
+        [raw, digitsOnly, raw]
+      );
+      vehicles = vRows;
+
+      const { rows: cRows } = await query(
+        `SELECT lower(customer_email) AS email,
+                max(customer_name) AS name,
+                max(customer_phone) AS phone,
+                count(*)::int AS visit_count,
+                max(appointment_date) AS last_visit
+           FROM bookings
+          WHERE lower(customer_email) = lower($1)
+             OR customer_phone IS NOT NULL AND regexp_replace(customer_phone, '\\D', '', 'g') LIKE '%' || $2 || '%'
+             OR customer_name ILIKE '%' || $3 || '%'
+          GROUP BY lower(customer_email)
+          ORDER BY last_visit DESC
+          LIMIT 25`,
+        [raw, digitsOnly, raw]
+      );
+      customers = cRows;
+    }
+
+    res.json({ vehicles, customers });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/history/vehicle", auth, async (req, res, next) => {
+  try {
+    const vin = req.query.vin ? req.query.vin.replace(/\s/g, "").toUpperCase() : null;
+    const email = req.query.email || null;
+    const make = req.query.make || null;
+    const model = req.query.model || null;
+    const year = req.query.year ? Number(req.query.year) : null;
+
+    if (!vin && !(email && make && model && year)) {
+      res.status(400).json({ error: "Provide vin, or email+make+model+year" });
+      return;
+    }
+
+    let condition;
+    let params;
+    if (vin) {
+      condition = "b.vin = $1";
+      params = [vin];
+    } else {
+      condition = "lower(b.customer_email) = lower($1) AND b.vehicle_make = $2 AND b.vehicle_model = $3 AND b.vehicle_year = $4";
+      params = [email, make, model, year];
+    }
+
+    const { rows: bookings } = await query(
+      `SELECT b.id, b.reference_id,
+              to_char(b.appointment_date, 'YYYY-MM-DD') AS appointment_date,
+              b.appointment_time::text AS appointment_time,
+              b.status, b.notes, b.vin,
+              b.customer_name, b.customer_email, b.customer_phone,
+              b.vehicle_make, b.vehicle_model, b.vehicle_year,
+              b.created_at,
+              COALESCE(
+                json_agg(s.name ORDER BY s.id) FILTER (WHERE s.id IS NOT NULL),
+                '[]'
+              ) AS services
+         FROM bookings b
+         LEFT JOIN booking_services bs ON bs.booking_id = b.id
+         LEFT JOIN services s ON s.id = bs.service_id
+        WHERE ${condition}
+        GROUP BY b.id
+        ORDER BY b.appointment_date DESC, b.appointment_time DESC`,
+      params
+    );
+
+    if (bookings.length === 0) {
+      res.status(404).json({ error: "No vehicle found" });
+      return;
+    }
+
+    const first = bookings[0];
+    const completed = bookings.filter((b) => b.status === "completed").length;
+    const cancelled = bookings.filter((b) => b.status === "cancelled").length;
+
+    res.json({
+      vehicle: {
+        vin: first.vin,
+        make: first.vehicle_make,
+        model: first.vehicle_model,
+        year: first.vehicle_year,
+      },
+      owner: {
+        name: first.customer_name,
+        email: first.customer_email,
+        phone: first.customer_phone,
+      },
+      summary: {
+        total_visits: bookings.length,
+        completed,
+        cancelled,
+        first_visit: bookings[bookings.length - 1].appointment_date,
+        last_visit: bookings[0].appointment_date,
+      },
+      bookings: bookings.map((b) => ({
+        id: b.id,
+        reference_id: b.reference_id,
+        appointment_date: b.appointment_date,
+        appointment_time: b.appointment_time,
+        status: b.status,
+        notes: b.notes,
+        services: b.services,
+        created_at: b.created_at,
+      })),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/history/customer", auth, async (req, res, next) => {
+  try {
+    const email = (req.query.email || "").trim();
+    if (!email) {
+      res.status(400).json({ error: "email is required" });
+      return;
+    }
+
+    const { rows: bookings } = await query(
+      `SELECT b.id, b.reference_id,
+              to_char(b.appointment_date, 'YYYY-MM-DD') AS appointment_date,
+              b.appointment_time::text AS appointment_time,
+              b.status, b.notes, b.vin,
+              b.customer_name, b.customer_email, b.customer_phone,
+              b.vehicle_make, b.vehicle_model, b.vehicle_year,
+              b.created_at,
+              COALESCE(
+                json_agg(s.name ORDER BY s.id) FILTER (WHERE s.id IS NOT NULL),
+                '[]'
+              ) AS services
+         FROM bookings b
+         LEFT JOIN booking_services bs ON bs.booking_id = b.id
+         LEFT JOIN services s ON s.id = bs.service_id
+        WHERE lower(b.customer_email) = lower($1)
+        GROUP BY b.id
+        ORDER BY b.appointment_date DESC, b.appointment_time DESC`,
+      [email]
+    );
+
+    if (bookings.length === 0) {
+      res.status(404).json({ error: "No customer found" });
+      return;
+    }
+
+    const first = bookings[0];
+    const completed = bookings.filter((b) => b.status === "completed").length;
+    const cancelled = bookings.filter((b) => b.status === "cancelled").length;
+
+    const vehicleMap = new Map();
+    for (const b of bookings) {
+      const key = `${b.vin || ""}|${b.vehicle_make}|${b.vehicle_model}|${b.vehicle_year}`;
+      if (!vehicleMap.has(key)) {
+        vehicleMap.set(key, {
+          vin: b.vin,
+          make: b.vehicle_make,
+          model: b.vehicle_model,
+          year: b.vehicle_year,
+        });
+      }
+    }
+
+    res.json({
+      customer: {
+        name: first.customer_name,
+        email: first.customer_email,
+        phone: first.customer_phone,
+      },
+      vehicles: [...vehicleMap.values()],
+      summary: {
+        total_visits: bookings.length,
+        completed,
+        cancelled,
+        first_visit: bookings[bookings.length - 1].appointment_date,
+        last_visit: bookings[0].appointment_date,
+      },
+      bookings: bookings.map((b) => ({
+        id: b.id,
+        reference_id: b.reference_id,
+        appointment_date: b.appointment_date,
+        appointment_time: b.appointment_time,
+        status: b.status,
+        notes: b.notes,
+        services: b.services,
+        vehicle_make: b.vehicle_make,
+        vehicle_model: b.vehicle_model,
+        vehicle_year: b.vehicle_year,
+        vin: b.vin,
+        created_at: b.created_at,
+      })),
+    });
   } catch (error) {
     next(error);
   }

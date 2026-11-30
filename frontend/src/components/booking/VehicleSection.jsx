@@ -36,6 +36,22 @@ function VehicleSection({ values, errors, onChange, onBlur }) {
           />
         </FormField>
       </div>
+
+      <FormField
+        id="booking-vin"
+        label="VIN (optional)"
+        hint="17 characters, found on your dashboard or the sticker inside the driver door"
+        error={errors.vin}
+      >
+        <Input
+          placeholder=""
+          value={values.vin}
+          onChange={(event) => onChange('vin', event.target.value)}
+          onBlur={() => onBlur('vin')}
+          error={Boolean(errors.vin)}
+          maxLength={17}
+        />
+      </FormField>
     </div>
   )
 }

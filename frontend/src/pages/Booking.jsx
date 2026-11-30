@@ -15,11 +15,14 @@ import useApi from '../hooks/useApi.js'
 
 const CURRENT_YEAR = new Date().getFullYear()
 
+const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/
+
 const EMPTY_FORM_STATE = {
   serviceIds: [],
   make: '',
   model: '',
   year: '',
+  vin: '',
   fullName: '',
   email: '',
   phone: '',
@@ -70,6 +73,13 @@ function validate(values) {
     const isFourDigits = /^\d{4}$/.test(trimmedYear)
     if (!isFourDigits || yearNumber < 1980 || yearNumber > CURRENT_YEAR + 1) {
       errors.year = 'Enter a valid year.'
+    }
+  }
+
+  if (values.vin.trim()) {
+    const normalized = values.vin.replace(/\s/g, '').toUpperCase()
+    if (!VIN_PATTERN.test(normalized)) {
+      errors.vin = 'Enter a valid 17 character VIN.'
     }
   }
 
@@ -200,9 +210,10 @@ function Booking() {
     setSubmitting(true)
     setSubmitError(null)
 
+    const vinValue = formState.vin.trim() ? formState.vin.replace(/\s/g, '').toUpperCase() : undefined
     const payload = {
       serviceIds: formState.serviceIds,
-      vehicle: { make: formState.make, model: formState.model, year: formState.year },
+      vehicle: { make: formState.make, model: formState.model, year: formState.year, ...(vinValue ? { vin: vinValue } : {}) },
       contact: {
         fullName: formState.fullName,
         email: formState.email,
@@ -290,6 +301,7 @@ function Booking() {
                 make: fieldError('make'),
                 model: fieldError('model'),
                 year: fieldError('year'),
+                vin: fieldError('vin'),
               }}
               onChange={updateField}
               onBlur={markTouched}

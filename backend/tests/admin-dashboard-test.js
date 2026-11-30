@@ -257,6 +257,36 @@ async function bookingTests() {
       res.status === 200, `got ${res.status}`);
   } catch (e) { fail(14, "Bookings search", e.message); }
 
+  let createdOwnBooking = false;
+  if (bookings.length === 0) {
+    try {
+      const pool = new pg.Pool({ connectionString: DATABASE_URL });
+      const svcRes = await pool.query("SELECT id FROM services WHERE is_active = true LIMIT 1");
+      if (svcRes.rows.length > 0) {
+        const tomorrow = new Date();
+        tomorrow.setDate(tomorrow.getDate() + 1);
+        const dateStr = tomorrow.toISOString().slice(0, 10);
+        const { rows } = await pool.query(
+          `INSERT INTO bookings
+             (reference_id, customer_name, customer_email, customer_phone,
+              vehicle_make, vehicle_model, vehicle_year,
+              appointment_date, appointment_time, duration_minutes, status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, '09:00'::time, 30, 'pending')
+           RETURNING *`,
+          ["AS-BK-TEST", "Booking Test User", "bk-test@autosense.com", "5550000001",
+           "Toyota", "Camry", 2022, dateStr]
+        );
+        await pool.query(
+          "INSERT INTO booking_services (booking_id, service_id) VALUES ($1, $2)",
+          [rows[0].id, svcRes.rows[0].id]
+        );
+        bookings = [rows[0]];
+        createdOwnBooking = true;
+      }
+      await pool.end();
+    } catch {}
+  }
+
   if (bookings.length > 0) {
     const first = bookings[0];
     check(15, "Each booking has id, status, and created_at",
@@ -281,8 +311,17 @@ async function bookingTests() {
       } catch (e) { fail(16, "Update booking", e.message); }
     }
   } else {
-    skip(15, "Booking has id/status/created_at", "no bookings in database");
-    skip(16, "PUT /api/admin/bookings/:id", "no bookings in database");
+    fail(15, "Booking has id/status/created_at", "could not create test booking");
+    fail(16, "PUT /api/admin/bookings/:id", "could not create test booking");
+  }
+
+  if (createdOwnBooking) {
+    try {
+      const pool = new pg.Pool({ connectionString: DATABASE_URL });
+      await pool.query("DELETE FROM booking_services WHERE booking_id IN (SELECT id FROM bookings WHERE reference_id = 'AS-BK-TEST')");
+      await pool.query("DELETE FROM bookings WHERE reference_id = 'AS-BK-TEST'");
+      await pool.end();
+    } catch {}
   }
 }
 
@@ -420,6 +459,22 @@ async function contactTests() {
     messages = list;
   } catch (e) { fail(30, "GET contact-messages", e.message); }
 
+  let createdOwnMessage = false;
+  if (messages.length === 0) {
+    try {
+      const pool = new pg.Pool({ connectionString: DATABASE_URL });
+      const { rows } = await pool.query(
+        `INSERT INTO contact_messages (name, email, phone, message)
+         VALUES ($1, $2, $3, $4)
+         RETURNING *`,
+        ["Msg Test User", "msg-test@autosense.com", "5550000002", "Test message for admin suite"]
+      );
+      messages = [rows[0]];
+      createdOwnMessage = true;
+      await pool.end();
+    } catch {}
+  }
+
   if (messages.length > 0) {
     const m = messages[0];
     check(31, "Each message has id, name, email, message, is_read, created_at",
@@ -441,9 +496,17 @@ async function contactTests() {
         found ? `is_read=${found.is_read}` : "message not found in list");
     } catch (e) { fail(33, "Verify is_read", e.message); }
   } else {
-    skip(31, "Message has required fields", "no messages in database");
-    skip(32, "Mark message as read", "no messages");
-    skip(33, "Verify is_read after update", "no messages");
+    fail(31, "Message has required fields", "could not create test message");
+    fail(32, "Mark message as read", "could not create test message");
+    fail(33, "Verify is_read after update", "could not create test message");
+  }
+
+  if (createdOwnMessage) {
+    try {
+      const pool = new pg.Pool({ connectionString: DATABASE_URL });
+      await pool.query("DELETE FROM contact_messages WHERE email = 'msg-test@autosense.com'");
+      await pool.end();
+    } catch {}
   }
 }
 
@@ -541,28 +604,66 @@ async function lookupTests() {
 
   if (!state.token) { skip(43, "Lookup with real booking returns flat fields", "no token"); return; }
 
+  let createdLookupBooking = false;
   try {
     const bres = await get("/api/admin/bookings?limit=1", state.token);
-    const bookings = (bres.body && bres.body.bookings) || [];
-    if (bookings.length === 0) {
-      skip(43, "Lookup with real booking returns flat fields", "no bookings in database");
-      return;
-    }
-    const b = bookings[0];
-    const email = b.customer_email;
-    const ref = b.reference_id;
+    let bookings = (bres.body && bres.body.bookings) || [];
 
-    const res = await get(`/api/bookings/lookup?referenceId=${encodeURIComponent(ref)}&email=${encodeURIComponent(email)}`);
-    const body = res.body || {};
-    check(43, "Lookup returns flat fields (reference_id, status, vehicle, services on body)",
-      res.status === 200 &&
-        typeof body.reference_id === "string" &&
-        typeof body.status === "string" &&
-        typeof body.vehicle === "string" &&
-        Array.isArray(body.services) &&
-        body.booking === undefined,
-      `HTTP ${res.status}, keys: ${Object.keys(body).join(",")}, has .booking wrapper: ${"booking" in body}`);
+    if (bookings.length === 0) {
+      const pool = new pg.Pool({ connectionString: DATABASE_URL });
+      const svcRes = await pool.query("SELECT id FROM services WHERE is_active = true LIMIT 1");
+      if (svcRes.rows.length > 0) {
+        const tomorrow = new Date();
+        tomorrow.setDate(tomorrow.getDate() + 1);
+        const dateStr = tomorrow.toISOString().slice(0, 10);
+        const { rows } = await pool.query(
+          `INSERT INTO bookings
+             (reference_id, customer_name, customer_email, customer_phone,
+              vehicle_make, vehicle_model, vehicle_year,
+              appointment_date, appointment_time, duration_minutes, status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, '11:00'::time, 30, 'pending')
+           RETURNING *`,
+          ["AS-LK-TEST", "Lookup Test User", "lk-test@autosense.com", "5550000003",
+           "Ford", "Focus", 2021, dateStr]
+        );
+        await pool.query(
+          "INSERT INTO booking_services (booking_id, service_id) VALUES ($1, $2)",
+          [rows[0].id, svcRes.rows[0].id]
+        );
+        bookings = [rows[0]];
+        createdLookupBooking = true;
+      }
+      await pool.end();
+    }
+
+    if (bookings.length === 0) {
+      fail(43, "Lookup with real booking returns flat fields", "could not create test booking");
+    } else {
+      const b = bookings[0];
+      const email = b.customer_email;
+      const ref = b.reference_id;
+
+      const res = await get(`/api/bookings/lookup?referenceId=${encodeURIComponent(ref)}&email=${encodeURIComponent(email)}`);
+      const body = res.body || {};
+      check(43, "Lookup returns flat fields (reference_id, status, vehicle, services on body)",
+        res.status === 200 &&
+          typeof body.reference_id === "string" &&
+          typeof body.status === "string" &&
+          typeof body.vehicle === "string" &&
+          Array.isArray(body.services) &&
+          body.booking === undefined,
+        `HTTP ${res.status}, keys: ${Object.keys(body).join(",")}, has .booking wrapper: ${"booking" in body}`);
+    }
   } catch (e) { fail(43, "Lookup with real booking", e.message); }
+
+  if (createdLookupBooking) {
+    try {
+      const pool = new pg.Pool({ connectionString: DATABASE_URL });
+      await pool.query("DELETE FROM booking_services WHERE booking_id IN (SELECT id FROM bookings WHERE reference_id = 'AS-LK-TEST')");
+      await pool.query("DELETE FROM bookings WHERE reference_id = 'AS-LK-TEST'");
+      await pool.end();
+    } catch {}
+  }
 }
 
 async function passwordChangeTests() {
@@ -820,6 +921,7 @@ async function completedStatusTests() {
     return;
   }
 
+  let createdOwnBooking = false;
   try {
     const bres = await get("/api/admin/bookings?limit=50", state.token);
     const bookings = (bres.body && bres.body.bookings) || [];
@@ -841,7 +943,35 @@ async function completedStatusTests() {
     }
 
     if (!targetId) {
-      skip(72, "Confirmed booking set to completed", "no suitable booking found");
+      const pool = new pg.Pool({ connectionString: DATABASE_URL });
+      const svcRes = await pool.query("SELECT id FROM services WHERE is_active = true LIMIT 1");
+      if (svcRes.rows.length > 0) {
+        const tomorrow = new Date();
+        tomorrow.setDate(tomorrow.getDate() + 1);
+        const dateStr = tomorrow.toISOString().slice(0, 10);
+        const { rows } = await pool.query(
+          `INSERT INTO bookings
+             (reference_id, customer_name, customer_email, customer_phone,
+              vehicle_make, vehicle_model, vehicle_year,
+              appointment_date, appointment_time, duration_minutes, status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, '15:00'::time, 30, 'confirmed')
+           RETURNING id`,
+          ["AS-CS-TEST", "Complete Test User", "cs-test@autosense.com", "5550000004",
+           "Chevy", "Malibu", 2023, dateStr]
+        );
+        await pool.query(
+          "INSERT INTO booking_services (booking_id, service_id) VALUES ($1, $2)",
+          [rows[0].id, svcRes.rows[0].id]
+        );
+        targetId = rows[0].id;
+        originalStatus = "confirmed";
+        createdOwnBooking = true;
+      }
+      await pool.end();
+    }
+
+    if (!targetId) {
+      fail(72, "Confirmed booking set to completed", "could not create test booking");
       return;
     }
 
@@ -850,8 +980,231 @@ async function completedStatusTests() {
       res.status === 200 && res.body && res.body.status === "completed",
       `HTTP ${res.status}, status=${res.body && res.body.status}`);
 
-    await put(`/api/admin/bookings/${targetId}`, { status: originalStatus }, state.token);
+    if (createdOwnBooking) {
+      const pool = new pg.Pool({ connectionString: DATABASE_URL });
+      await pool.query("DELETE FROM booking_services WHERE booking_id IN (SELECT id FROM bookings WHERE reference_id = 'AS-CS-TEST')");
+      await pool.query("DELETE FROM bookings WHERE reference_id = 'AS-CS-TEST'");
+      await pool.end();
+    } else {
+      await put(`/api/admin/bookings/${targetId}`, { status: originalStatus }, state.token);
+    }
   } catch (e) { fail(72, "Confirmed booking set to completed", e.message); }
+}
+
+async function vinAndHistoryTests() {
+  heading("VIN AND HISTORY");
+  if (!state.token) {
+    for (let n = 73; n <= 88; n++) skip(n, "VIN/History test", "no token");
+    return;
+  }
+
+  const staffEmail = `hist-staff-${Date.now()}@autosense.com`;
+  const staffPassword = "histStaffPass123";
+  let staffUserId = null;
+  let staffToken = null;
+  let testBookingId = null;
+  let testBookingRef = null;
+
+  try {
+    const res = await post("/api/admin/staff", {
+      name: "History Test Staff",
+      email: staffEmail,
+      password: staffPassword,
+      role: "staff",
+    }, state.token);
+    if ((res.status === 201 || res.status === 200) && res.body && res.body.id) {
+      staffUserId = res.body.id;
+      staffToken = jwt.sign(
+        { id: staffUserId, email: staffEmail, name: "History Test Staff", role: "staff" },
+        JWT_SECRET,
+        { expiresIn: "8h" },
+      );
+    }
+  } catch {}
+
+  const testVin = "1HGBH41JXMN109186";
+  const testEmail = "vin-test@example.com";
+  const testPhone = "555-123-4567";
+  const testName = "VIN Tester McTestface";
+
+  try {
+    const pool = new pg.Pool({ connectionString: DATABASE_URL });
+    const svcRes = await pool.query("SELECT id FROM services WHERE is_active = true LIMIT 1");
+    const serviceId = svcRes.rows[0].id;
+
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const dateStr = tomorrow.toISOString().slice(0, 10);
+
+    const { rows } = await pool.query(
+      `INSERT INTO bookings
+         (reference_id, customer_name, customer_email, customer_phone,
+          vehicle_make, vehicle_model, vehicle_year, vin,
+          appointment_date, appointment_time, duration_minutes, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, '10:00'::time, 60, 'completed')
+       RETURNING id, reference_id`,
+      ["AS-VTEST1", testName, testEmail, testPhone,
+       "Toyota", "Camry", 2022, testVin, dateStr]
+    );
+    testBookingId = rows[0].id;
+    testBookingRef = rows[0].reference_id;
+
+    await pool.query(
+      "INSERT INTO booking_services (booking_id, service_id) VALUES ($1, $2)",
+      [testBookingId, serviceId]
+    );
+
+    await pool.query(
+      `INSERT INTO bookings
+         (reference_id, customer_name, customer_email, customer_phone,
+          vehicle_make, vehicle_model, vehicle_year, vin,
+          appointment_date, appointment_time, duration_minutes, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, '14:00'::time, 30, 'pending')
+       RETURNING id`,
+      ["AS-VTEST2", testName, testEmail, testPhone,
+       "Toyota", "Camry", 2022, testVin,
+       new Date(tomorrow.getTime() + 86400000).toISOString().slice(0, 10)]
+    );
+
+    await pool.end();
+    pass(73, "Create test bookings with VIN for history tests", "");
+  } catch (e) {
+    fail(73, "Create test bookings with VIN for history tests", e.message);
+    for (let n = 74; n <= 88; n++) skip(n, "VIN/History test", "setup failed");
+    return;
+  }
+
+  try {
+    const res = await get(`/api/admin/history/search?q=${encodeURIComponent(testVin)}`, state.token);
+    check(74, "Search by VIN returns vehicle results",
+      res.status === 200 && res.body && Array.isArray(res.body.vehicles) && res.body.vehicles.length > 0,
+      `HTTP ${res.status}, vehicles: ${res.body && res.body.vehicles && res.body.vehicles.length}`);
+  } catch (e) { fail(74, "Search by VIN", e.message); }
+
+  try {
+    const res = await get(`/api/admin/history/search?q=${encodeURIComponent(testEmail)}`, state.token);
+    check(75, "Search by email returns customers",
+      res.status === 200 && res.body && Array.isArray(res.body.customers) && res.body.customers.length > 0,
+      `HTTP ${res.status}, customers: ${res.body && res.body.customers && res.body.customers.length}`);
+  } catch (e) { fail(75, "Search by email", e.message); }
+
+  try {
+    const res = await get(`/api/admin/history/search?q=5551234567`, state.token);
+    check(76, "Search by phone digits returns customers",
+      res.status === 200 && res.body && Array.isArray(res.body.customers) && res.body.customers.length > 0,
+      `HTTP ${res.status}, customers: ${res.body && res.body.customers && res.body.customers.length}`);
+  } catch (e) { fail(76, "Search by phone", e.message); }
+
+  try {
+    const res = await get(`/api/admin/history/search?q=McTestface`, state.token);
+    check(77, "Search by partial name returns customers",
+      res.status === 200 && res.body && Array.isArray(res.body.customers) && res.body.customers.length > 0,
+      `HTTP ${res.status}, customers: ${res.body && res.body.customers && res.body.customers.length}`);
+  } catch (e) { fail(77, "Search by partial name", e.message); }
+
+  try {
+    const res = await get(`/api/admin/history/vehicle?vin=${encodeURIComponent(testVin)}`, state.token);
+    const b = res.body || {};
+    check(78, "Vehicle history returns vehicle, owner, summary, and bookings newest first",
+      res.status === 200 && b.vehicle && b.owner && b.summary && Array.isArray(b.bookings) && b.bookings.length === 2,
+      `HTTP ${res.status}, bookings: ${b.bookings && b.bookings.length}`);
+    if (b.bookings && b.bookings.length >= 2) {
+      check(79, "Vehicle history bookings are newest first",
+        b.bookings[0].appointment_date >= b.bookings[1].appointment_date,
+        `first: ${b.bookings[0].appointment_date}, second: ${b.bookings[1].appointment_date}`);
+    } else {
+      skip(79, "Vehicle history bookings are newest first", "not enough bookings");
+    }
+  } catch (e) {
+    fail(78, "Vehicle history", e.message);
+    skip(79, "Vehicle history bookings order", e.message);
+  }
+
+  try {
+    const res = await get(`/api/admin/history/customer?email=${encodeURIComponent(testEmail)}`, state.token);
+    const b = res.body || {};
+    check(80, "Customer history returns customer, vehicles, summary, and bookings",
+      res.status === 200 && b.customer && Array.isArray(b.vehicles) && b.vehicles.length > 0 && Array.isArray(b.bookings),
+      `HTTP ${res.status}, vehicles: ${b.vehicles && b.vehicles.length}`);
+  } catch (e) { fail(80, "Customer history", e.message); }
+
+  if (staffToken) {
+    try {
+      const res = await get(`/api/admin/history/search?q=${encodeURIComponent(testVin)}`, staffToken);
+      check(81, "Staff can access history search (200)",
+        res.status === 200, `got ${res.status}`);
+    } catch (e) { fail(81, "Staff history search access", e.message); }
+
+    try {
+      const res = await get(`/api/admin/history/vehicle?vin=${encodeURIComponent(testVin)}`, staffToken);
+      check(82, "Staff can access vehicle history (200)",
+        res.status === 200, `got ${res.status}`);
+    } catch (e) { fail(82, "Staff vehicle history access", e.message); }
+  } else {
+    skip(81, "Staff history search access", "no staff token");
+    skip(82, "Staff vehicle history access", "no staff token");
+  }
+
+  try {
+    const res = await get(`/api/admin/history/search?q=${encodeURIComponent(testVin)}`);
+    check(83, "History search without token returns 401",
+      res.status === 401, `got ${res.status}`);
+  } catch (e) { fail(83, "History no-token check", e.message); }
+
+  if (testBookingId) {
+    try {
+      const newVin = "2HGBH41JXMN109999";
+      const res = await put(`/api/admin/bookings/${testBookingId}`, { vin: newVin }, state.token);
+      check(84, "Admin can add/update VIN on a booking",
+        res.status === 200 && res.body && res.body.vin === newVin,
+        `HTTP ${res.status}, vin=${res.body && res.body.vin}`);
+
+      await put(`/api/admin/bookings/${testBookingId}`, { vin: testVin }, state.token);
+    } catch (e) { fail(84, "Admin update VIN", e.message); }
+
+    if (staffToken) {
+      try {
+        const staffVin = "3HGBH41JXMN109111";
+        const res = await put(`/api/admin/bookings/${testBookingId}`, { vin: staffVin }, staffToken);
+        check(85, "Staff can add VIN to a booking",
+          res.status === 200 && res.body && res.body.vin === staffVin,
+          `HTTP ${res.status}, vin=${res.body && res.body.vin}`);
+
+        await put(`/api/admin/bookings/${testBookingId}`, { vin: testVin }, state.token);
+      } catch (e) { fail(85, "Staff add VIN", e.message); }
+    } else {
+      skip(85, "Staff add VIN", "no staff token");
+    }
+
+    try {
+      const res = await put(`/api/admin/bookings/${testBookingId}`, { vin: "INVALID" }, state.token);
+      check(86, "Invalid VIN on booking update returns 400",
+        res.status === 400, `got ${res.status}`);
+    } catch (e) { fail(86, "Invalid VIN on update", e.message); }
+
+    try {
+      const res = await put(`/api/admin/bookings/${testBookingId}`, { vin: "" }, state.token);
+      check(87, "Empty VIN sets it to null",
+        res.status === 200 && (res.body.vin === null || res.body.vin === undefined),
+        `HTTP ${res.status}, vin=${res.body && res.body.vin}`);
+
+      await put(`/api/admin/bookings/${testBookingId}`, { vin: testVin }, state.token);
+    } catch (e) { fail(87, "Empty VIN sets null", e.message); }
+  } else {
+    [84, 85, 86, 87].forEach((n) => skip(n, "VIN update test", "no test booking"));
+  }
+
+  try {
+    const pool = new pg.Pool({ connectionString: DATABASE_URL });
+    await pool.query("DELETE FROM booking_services WHERE booking_id IN (SELECT id FROM bookings WHERE reference_id IN ('AS-VTEST1', 'AS-VTEST2'))");
+    await pool.query("DELETE FROM bookings WHERE reference_id IN ('AS-VTEST1', 'AS-VTEST2')");
+    await pool.end();
+
+    if (staffUserId) {
+      await del(`/api/admin/staff/${staffUserId}`, state.token);
+    }
+    pass(88, "Cleanup VIN/history test data", "");
+  } catch (e) { fail(88, "Cleanup VIN/history test data", e.message); }
 }
 
 async function buildTest() {
@@ -918,6 +1271,7 @@ async function main() {
   await passwordChangeTests();
   await staffPermissionTests();
   await completedStatusTests();
+  await vinAndHistoryTests();
   await buildTest();
 
   const failed = printSummary();

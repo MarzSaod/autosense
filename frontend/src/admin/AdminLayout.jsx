@@ -55,6 +55,7 @@ function AdminLayout() {
     ...(isAdmin ? [{ label: 'Services', to: '/admin/services' }] : []),
     { label: 'Bookings', to: '/admin/bookings' },
     ...(isAdmin ? [{ label: 'Gallery', to: '/admin/gallery' }] : []),
+    { label: 'History', to: '/admin/history' },
     { label: 'Messages', to: '/admin/messages', badge: unreadCount },
     ...(isAdmin ? [{ label: 'Staff', to: '/admin/staff' }] : []),
     { label: 'Account', to: '/admin/account' },

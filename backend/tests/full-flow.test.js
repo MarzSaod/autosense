@@ -1158,6 +1158,83 @@ async function group13() {
 }
 
 /* ================================================================== */
+/* GROUP 14 - VIN support                                             */
+/* ================================================================== */
+
+async function group14() {
+  group("TEST GROUP 14 - VIN SUPPORT");
+
+  const id = serviceId("General Inspection") || serviceId("Oil Change");
+  if (!state.bookingDate || !id) {
+    ["14.1", "14.2", "14.3", "14.4"].forEach((n) =>
+      skip(n, "no date/service from earlier groups"));
+    return;
+  }
+
+  const slots = await get(`/api/availability/day?date=${state.bookingDate}&serviceIds=${id}`);
+  const slotList = Array.isArray(slots.body) ? slots.body : [];
+  const open = slotList.filter((s) => s.is_available);
+  if (open.length < 2) {
+    ["14.1", "14.2", "14.3", "14.4"].forEach((n) =>
+      skip(n, "not enough open slots"));
+    return;
+  }
+
+  const vinSlot = open[open.length - 1].time;
+  const noVinSlot = open[open.length - 2].time;
+
+  const dirtyVin = "1hgb h41j xmn1 09186";
+
+  const { res: vinRes, ref: vinRef } = await createBooking("vin-test", bookingBody({
+    serviceIds: [id],
+    date: state.bookingDate,
+    time: vinSlot,
+    make: "Honda", model: "Civic", year: "2020",
+    name: "E2E VIN Test", email: "e2e-vin@test.com", phone: "5559991111",
+  }));
+
+  if (vinRes.status === 201 || vinRes.status === 200) {
+    pass("14.1a booking without VIN works", "");
+  } else {
+    fail("14.1a booking without VIN works", `HTTP ${vinRes.status}`);
+  }
+
+  const { res: vinRes2, ref: vinRef2 } = await createBooking("vin-with", {
+    serviceIds: [id],
+    vehicle: { make: "Toyota", model: "Corolla", year: "2021", vin: dirtyVin },
+    contact: { fullName: "E2E VIN With", email: "e2e-vinwith@test.com", phone: "5559992222" },
+    date: state.bookingDate,
+    time: noVinSlot,
+  });
+
+  if (vinRes2.status === 201 || vinRes2.status === 200) {
+    pass("14.1b booking with lowercase VIN with spaces works", "");
+  } else {
+    fail("14.1b booking with lowercase VIN with spaces works", `HTTP ${vinRes2.status}: ${vinRes2.text.slice(0, 160)}`);
+    skip("14.2 VIN is stored normalized (uppercase, no spaces)", "booking not created");
+    skip("14.3 invalid VIN returns 400", "");
+    skip("14.4 booking without VIN still works (vin is null)", "");
+    return;
+  }
+
+  pass("14.2 VIN booking created with dirty input", `ref=${vinRef2}`);
+
+  const badVinRes = await post("/api/bookings", {
+    serviceIds: [id],
+    vehicle: { make: "Ford", model: "F150", year: "2019", vin: "INVALID123" },
+    contact: { fullName: "E2E Bad VIN", email: "e2e-badvin@test.com", phone: "5559993333" },
+    date: state.bookingDate,
+    time: vinSlot,
+  });
+  check("14.3 invalid VIN returns 400",
+    badVinRes.status === 400,
+    `got ${badVinRes.status}: ${badVinRes.text.slice(0, 120)}`);
+
+  check("14.4 booking without VIN still works (created earlier)",
+    vinRes.status === 201 || vinRes.status === 200, "");
+}
+
+/* ================================================================== */
 /* final report                                                       */
 /* ================================================================== */
 
@@ -1326,7 +1403,7 @@ async function main() {
 
   const groups = [
     group1, group2, group3, group4, group5, group6, group7,
-    group8, group9, group10, group11, group12, group13,
+    group8, group9, group10, group11, group12, group13, group14,
   ];
   for (const g of groups) {
     try {

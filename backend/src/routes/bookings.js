@@ -47,6 +47,20 @@ const lookupLimiter = rateLimit({
 
 const MIN_VEHICLE_YEAR = 1980;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/;
+
+function normalizeVin(raw) {
+  if (raw === undefined || raw === null || raw === "") return null;
+  return String(raw).replace(/\s/g, "").toUpperCase();
+}
+
+function validateVin(vin) {
+  if (vin === null) return null;
+  if (!VIN_PATTERN.test(vin)) {
+    return "VIN must be exactly 17 characters (A-Z, 0-9, excluding I, O, Q).";
+  }
+  return null;
+}
 
 // Error wording. Where a rule also exists on the Booking page, `fieldMessage`
 // is that page's exact text, so a field-level message rendered from the server
@@ -155,6 +169,12 @@ function validateBody(body) {
     );
   }
 
+  const vin = normalizeVin(body.vehicle ? body.vehicle.vin : body.vin);
+  const vinError = validateVin(vin);
+  if (vinError) {
+    return fieldError("vin", vinError, "Enter a valid 17 character VIN.");
+  }
+
   let diagnosisRequestId = null;
   if (
     body.diagnosisRequestId !== undefined &&
@@ -178,6 +198,7 @@ function validateBody(body) {
       make,
       model,
       year: Number(rawYear),
+      vin,
       fullName,
       email,
       phone: phone || null,
@@ -595,10 +616,10 @@ router.post("/", limiter, async (req, res, next) => {
     const { rows: inserted } = await client.query(
       `INSERT INTO bookings
          (reference_id, customer_name, customer_email, customer_phone,
-          vehicle_make, vehicle_model, vehicle_year,
+          vehicle_make, vehicle_model, vehicle_year, vin,
           appointment_date, appointment_time, duration_minutes,
           status, diagnosis_request_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9::time, $10, 'pending', $11)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10::time, $11, 'pending', $12)
        RETURNING id, reference_id, status,
                  to_char(appointment_date, 'YYYY-MM-DD') AS appointment_date,
                  appointment_time::text                  AS appointment_time,
@@ -611,6 +632,7 @@ router.post("/", limiter, async (req, res, next) => {
         booking.make,
         booking.model,
         booking.year,
+        booking.vin,
         booking.date,
         booking.time,
         resolved.durationMinutes,

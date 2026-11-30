@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef, Fragment } from 'react'
+import { Link } from 'react-router-dom'
 import Select from '../components/ui/Select.jsx'
 import Input from '../components/ui/Input.jsx'
 import Textarea from '../components/ui/Textarea.jsx'
@@ -6,6 +7,8 @@ import Button from '../components/ui/Button.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import { Search, Check } from '../components/ui/Icon.jsx'
 import { getAdminBookings, updateBooking } from '../api/admin.js'
+
+const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/
 
 const PAGE_SIZE = 20
 
@@ -32,22 +35,31 @@ function StatusBadge({ status }) {
   )
 }
 
-function DetailPanel({ booking, onNotesUpdate, onStatusChange, statusMessage }) {
+function DetailPanel({ booking, onNotesUpdate, onStatusChange, onVinUpdate, statusMessage }) {
   const [notes, setNotes] = useState(booking.notes || '')
+  const [vin, setVin] = useState(booking.vin || '')
+  const [vinError, setVinError] = useState(null)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [completing, setCompleting] = useState(false)
 
-  async function handleSaveNotes() {
+  async function handleSave() {
+    const trimmedVin = vin.trim().replace(/\s/g, '').toUpperCase()
+    if (trimmedVin && !VIN_PATTERN.test(trimmedVin)) {
+      setVinError('Enter a valid 17 character VIN.')
+      return
+    }
+    setVinError(null)
     setSaving(true)
     try {
-      await updateBooking(booking.id, { notes })
+      await updateBooking(booking.id, { notes, vin: trimmedVin || null })
       setSaved(true)
       setTimeout(() => setSaved(false), 2000)
     } finally {
       setSaving(false)
     }
     if (onNotesUpdate) onNotesUpdate(booking.id, notes)
+    if (onVinUpdate) onVinUpdate(booking.id, trimmedVin || null)
   }
 
   async function handleMarkCompleted() {
@@ -121,15 +133,28 @@ function DetailPanel({ booking, onNotesUpdate, onStatusChange, statusMessage }) 
       )}
 
       <div className="mt-5">
+        <label className="text-sm font-medium text-navy block mb-1">VIN</label>
+        <Input
+          value={vin}
+          onChange={(e) => setVin(e.target.value)}
+          placeholder="17 characters"
+          maxLength={17}
+          className="!w-64"
+          error={Boolean(vinError)}
+        />
+        {vinError && <p className="text-sm text-red-500 mt-1">{vinError}</p>}
+      </div>
+
+      <div className="mt-5">
         <div className="flex items-center gap-3 mb-2">
           <label className="text-sm font-medium text-navy">Staff Notes</label>
           <Button
             size="sm"
-            onClick={handleSaveNotes}
+            onClick={handleSave}
             loading={saving}
             className={saved ? '!bg-teal !text-white' : ''}
           >
-            {saved ? 'Saved' : 'Save Notes'}
+            {saved ? 'Saved' : 'Save'}
           </Button>
         </div>
         <Textarea
@@ -137,6 +162,21 @@ function DetailPanel({ booking, onNotesUpdate, onStatusChange, statusMessage }) 
           onChange={(e) => setNotes(e.target.value)}
           className="!min-h-20"
         />
+      </div>
+
+      <div className="mt-4 flex flex-wrap gap-4">
+        <Link
+          to={`/admin/history?view=vehicle&${booking.vin ? `vin=${encodeURIComponent(booking.vin)}` : `email=${encodeURIComponent(booking.customerEmail)}&make=${encodeURIComponent(booking.vehicleMake)}&model=${encodeURIComponent(booking.vehicleModel)}&year=${booking.vehicleYear}`}`}
+          className="text-sm font-medium text-teal hover:text-teal-dark transition-colors"
+        >
+          View vehicle history
+        </Link>
+        <Link
+          to={`/admin/history?view=customer&email=${encodeURIComponent(booking.customerEmail)}`}
+          className="text-sm font-medium text-teal hover:text-teal-dark transition-colors"
+        >
+          View customer history
+        </Link>
       </div>
     </div>
   )
@@ -221,6 +261,12 @@ function Bookings() {
   function handleNotesUpdate(id, notes) {
     setBookings((prev) =>
       prev.map((b) => (b.id === id ? { ...b, notes } : b)),
+    )
+  }
+
+  function handleVinUpdate(id, vin) {
+    setBookings((prev) =>
+      prev.map((b) => (b.id === id ? { ...b, vin } : b)),
     )
   }
 
@@ -360,7 +406,7 @@ function Bookings() {
                     {expandedId === b.id && (
                       <tr>
                         <td colSpan={6} className="p-0">
-                          <DetailPanel booking={b} onNotesUpdate={handleNotesUpdate} onStatusChange={handleStatusChange} statusMessage={statusMessages[b.id]} />
+                          <DetailPanel booking={b} onNotesUpdate={handleNotesUpdate} onVinUpdate={handleVinUpdate} onStatusChange={handleStatusChange} statusMessage={statusMessages[b.id]} />
                         </td>
                       </tr>
                     )}
@@ -414,7 +460,7 @@ function Bookings() {
                   )}
                 </div>
                 {expandedId === b.id && (
-                  <DetailPanel booking={b} onNotesUpdate={handleNotesUpdate} onStatusChange={handleStatusChange} statusMessage={statusMessages[b.id]} />
+                  <DetailPanel booking={b} onNotesUpdate={handleNotesUpdate} onVinUpdate={handleVinUpdate} onStatusChange={handleStatusChange} statusMessage={statusMessages[b.id]} />
                 )}
               </div>
             ))}

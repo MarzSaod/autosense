@@ -154,6 +154,27 @@ export async function deleteStaffUser(id) {
   return toCamel(result)
 }
 
+export async function searchHistory(q) {
+  const data = await request('GET', `/api/admin/history/search?q=${encodeURIComponent(q)}`)
+  return toCamel(data)
+}
+
+export async function getVehicleHistory(params) {
+  const query = new URLSearchParams()
+  if (params.vin) query.set('vin', params.vin)
+  if (params.email) query.set('email', params.email)
+  if (params.make) query.set('make', params.make)
+  if (params.model) query.set('model', params.model)
+  if (params.year) query.set('year', params.year)
+  const data = await request('GET', `/api/admin/history/vehicle?${query}`)
+  return toCamel(data)
+}
+
+export async function getCustomerHistory(email) {
+  const data = await request('GET', `/api/admin/history/customer?email=${encodeURIComponent(email)}`)
+  return toCamel(data)
+}
+
 export async function getChartData() {
   const data = await request('GET', '/api/admin/stats/charts')
   return toCamel(data)
