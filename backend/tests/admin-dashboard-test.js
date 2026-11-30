@@ -1207,6 +1207,206 @@ async function vinAndHistoryTests() {
   } catch (e) { fail(88, "Cleanup VIN/history test data", e.message); }
 }
 
+async function scheduleAndSingleBookingTests() {
+  heading("SCHEDULE AND SINGLE BOOKING");
+  if (!state.token) {
+    for (let n = 89; n <= 100; n++) skip(n, "Schedule/single booking test", "no token");
+    return;
+  }
+
+  const SHOP_TZ = "America/New_York";
+  function shopTodayKey() {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: SHOP_TZ, year: "numeric", month: "2-digit", day: "2-digit",
+    }).formatToParts(new Date()).reduce((a, p) => { a[p.type] = p.value; return a; }, {});
+    return `${parts.year}-${parts.month}-${parts.day}`;
+  }
+
+  const today = shopTodayKey();
+  const tomorrow = (() => {
+    const d = new Date(today + "T12:00:00Z");
+    d.setUTCDate(d.getUTCDate() + 1);
+    return d.toISOString().slice(0, 10);
+  })();
+  const dayAfter = (() => {
+    const d = new Date(today + "T12:00:00Z");
+    d.setUTCDate(d.getUTCDate() + 2);
+    return d.toISOString().slice(0, 10);
+  })();
+
+  const testRefs = ["AS-SCH-T1", "AS-SCH-T2", "AS-SCH-T3"];
+  let testBookingIds = [];
+  let staffUserId = null;
+  let staffToken = null;
+
+  try {
+    const pool2 = new pg.Pool({ connectionString: DATABASE_URL });
+    const svcRes = await pool2.query("SELECT id FROM services WHERE is_active = true LIMIT 1");
+    const serviceId = svcRes.rows[0].id;
+
+    const { rows: r1 } = await pool2.query(
+      `INSERT INTO bookings
+         (reference_id, customer_name, customer_email, customer_phone,
+          vehicle_make, vehicle_model, vehicle_year,
+          appointment_date, appointment_time, duration_minutes, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, '08:00'::time, 30, 'pending')
+       RETURNING id`,
+      [testRefs[0], "Schedule Test A", "sched-a@autosense.com", "5550000010",
+       "Honda", "Civic", 2023, today]
+    );
+    testBookingIds.push(r1[0].id);
+    await pool2.query("INSERT INTO booking_services (booking_id, service_id) VALUES ($1, $2)", [r1[0].id, serviceId]);
+
+    const { rows: r2 } = await pool2.query(
+      `INSERT INTO bookings
+         (reference_id, customer_name, customer_email, customer_phone,
+          vehicle_make, vehicle_model, vehicle_year,
+          appointment_date, appointment_time, duration_minutes, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, '14:00'::time, 60, 'confirmed')
+       RETURNING id`,
+      [testRefs[1], "Schedule Test B", "sched-b@autosense.com", "5550000011",
+       "Ford", "F-150", 2024, today]
+    );
+    testBookingIds.push(r2[0].id);
+    await pool2.query("INSERT INTO booking_services (booking_id, service_id) VALUES ($1, $2)", [r2[0].id, serviceId]);
+
+    const { rows: r3 } = await pool2.query(
+      `INSERT INTO bookings
+         (reference_id, customer_name, customer_email, customer_phone,
+          vehicle_make, vehicle_model, vehicle_year,
+          appointment_date, appointment_time, duration_minutes, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, '10:00'::time, 45, 'pending')
+       RETURNING id`,
+      [testRefs[2], "Schedule Test C", "sched-c@autosense.com", "5550000012",
+       "Toyota", "RAV4", 2022, tomorrow]
+    );
+    testBookingIds.push(r3[0].id);
+    await pool2.query("INSERT INTO booking_services (booking_id, service_id) VALUES ($1, $2)", [r3[0].id, serviceId]);
+
+    await pool2.end();
+    pass(89, "Create test bookings for schedule tests", "");
+  } catch (e) {
+    fail(89, "Create test bookings for schedule tests", e.message);
+    for (let n = 90; n <= 100; n++) skip(n, "Schedule test", "setup failed");
+    return;
+  }
+
+  try {
+    const res = await get(`/api/admin/schedule?from=${today}&to=${today}`);
+    check(90, "Schedule without token returns 401", res.status === 401, `got ${res.status}`);
+  } catch (e) { fail(90, "Schedule no-token check", e.message); }
+
+  try {
+    const res = await get(`/api/admin/schedule?from=${today}&to=not-a-date`, state.token);
+    check(91, "Schedule with bad date returns 400", res.status === 400, `got ${res.status}`);
+  } catch (e) { fail(91, "Schedule bad date", e.message); }
+
+  try {
+    const farDate = (() => {
+      const d = new Date(today + "T12:00:00Z");
+      d.setUTCDate(d.getUTCDate() + 20);
+      return d.toISOString().slice(0, 10);
+    })();
+    const res = await get(`/api/admin/schedule?from=${today}&to=${farDate}`, state.token);
+    check(92, "Schedule over 14 days returns 400", res.status === 400, `got ${res.status}`);
+  } catch (e) { fail(92, "Schedule 14-day limit", e.message); }
+
+  try {
+    const res = await get(`/api/admin/schedule?from=${today}&to=${tomorrow}`, state.token);
+    const body = res.body || {};
+    const bookings = body.bookings || [];
+    const hasToday = bookings.some((b) => b.appointment_date === today);
+    const hasTomorrow = bookings.some((b) => b.appointment_date === tomorrow);
+    check(93, "Schedule returns bookings for the given range",
+      res.status === 200 && hasToday && hasTomorrow,
+      `HTTP ${res.status}, today: ${hasToday}, tomorrow: ${hasTomorrow}, count: ${bookings.length}`);
+  } catch (e) { fail(93, "Schedule known range", e.message); }
+
+  try {
+    const res = await get(`/api/admin/schedule?from=${today}&to=${tomorrow}`, state.token);
+    const bookings = (res.body && res.body.bookings) || [];
+    let ordered = true;
+    for (let i = 1; i < bookings.length; i++) {
+      const prev = bookings[i - 1];
+      const curr = bookings[i];
+      if (prev.appointment_date > curr.appointment_date ||
+          (prev.appointment_date === curr.appointment_date && prev.appointment_time > curr.appointment_time)) {
+        ordered = false;
+        break;
+      }
+    }
+    check(94, "Schedule bookings are ordered by date then time", ordered, "not ordered");
+  } catch (e) { fail(94, "Schedule ordering", e.message); }
+
+  try {
+    const res = await get(`/api/admin/schedule?from=${today}&to=${today}`, state.token);
+    const body = res.body || {};
+    check(95, "Schedule includes shopToday in shop time zone",
+      body.shopToday === today,
+      `expected ${today}, got ${body.shopToday}`);
+  } catch (e) { fail(95, "Schedule shopToday", e.message); }
+
+  try {
+    const res = await get(`/api/admin/schedule?from=${today}&to=${today}`, state.token);
+    const body = res.body || {};
+    check(96, "Schedule includes shopHours",
+      body.shopHours && typeof body.shopHours === "object" && ("monday" in body.shopHours),
+      `shopHours keys: ${body.shopHours ? Object.keys(body.shopHours) : "missing"}`);
+  } catch (e) { fail(96, "Schedule shopHours", e.message); }
+
+  const staffEmail = `sched-staff-${Date.now()}@autosense.com`;
+  try {
+    const res = await post("/api/admin/staff", {
+      name: "Sched Staff",
+      email: staffEmail,
+      password: "schedStaffPass123",
+      role: "staff",
+    }, state.token);
+    if ((res.status === 201 || res.status === 200) && res.body && res.body.id) {
+      staffUserId = res.body.id;
+      staffToken = jwt.sign(
+        { id: staffUserId, email: staffEmail, name: "Sched Staff", role: "staff" },
+        JWT_SECRET, { expiresIn: "8h" },
+      );
+    }
+  } catch {}
+
+  if (staffToken) {
+    try {
+      const res = await get(`/api/admin/schedule?from=${today}&to=${today}`, staffToken);
+      check(97, "Staff can access schedule (200)", res.status === 200, `got ${res.status}`);
+    } catch (e) { fail(97, "Staff schedule access", e.message); }
+  } else {
+    skip(97, "Staff schedule access", "no staff token");
+  }
+
+  try {
+    const res = await get("/api/admin/bookings/999999", state.token);
+    check(98, "Single booking with unknown id returns 404", res.status === 404, `got ${res.status}`);
+  } catch (e) { fail(98, "Single booking 404", e.message); }
+
+  try {
+    const knownId = testBookingIds[0];
+    const res = await get(`/api/admin/bookings/${knownId}`, state.token);
+    const b = res.body || {};
+    check(99, "Single booking returns the right booking with services",
+      res.status === 200 && b.id === knownId && Array.isArray(b.services) && b.services.length > 0 && b.reference_id === testRefs[0],
+      `HTTP ${res.status}, id: ${b.id}, ref: ${b.reference_id}, services: ${JSON.stringify(b.services)}`);
+  } catch (e) { fail(99, "Single booking known id", e.message); }
+
+  try {
+    const pool2 = new pg.Pool({ connectionString: DATABASE_URL });
+    const refList = testRefs.map((_, i) => `$${i + 1}`).join(", ");
+    await pool2.query(`DELETE FROM booking_services WHERE booking_id IN (SELECT id FROM bookings WHERE reference_id IN (${refList}))`, testRefs);
+    await pool2.query(`DELETE FROM bookings WHERE reference_id IN (${refList})`, testRefs);
+    await pool2.end();
+    if (staffUserId) {
+      await del(`/api/admin/staff/${staffUserId}`, state.token);
+    }
+    pass(100, "Cleanup schedule test data", "");
+  } catch (e) { fail(100, "Cleanup schedule test data", e.message); }
+}
+
 async function buildTest() {
   heading("FRONTEND BUILD");
 
@@ -1272,6 +1472,7 @@ async function main() {
   await staffPermissionTests();
   await completedStatusTests();
   await vinAndHistoryTests();
+  await scheduleAndSingleBookingTests();
   await buildTest();
 
   const failed = printSummary();

@@ -4,6 +4,7 @@ import jwt from "jsonwebtoken";
 import { pool, query } from "../db/pool.js";
 import auth from "../middleware/auth.js";
 import { sendBookingStatusEmail } from "../lib/emailService.js";
+import { shopNow, isValidDateKey } from "../lib/availability.js";
 
 const router = express.Router();
 
@@ -350,6 +351,37 @@ router.get("/bookings", auth, async (req, res, next) => {
       limit,
       totalPages: Math.ceil(total / limit),
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/bookings/:id", auth, async (req, res, next) => {
+  try {
+    const { rows } = await query(
+      `SELECT b.id, b.customer_name, b.customer_email, b.customer_phone,
+              b.vehicle_make, b.vehicle_model, b.vehicle_year, b.vin,
+              to_char(b.appointment_date, 'YYYY-MM-DD') AS appointment_date,
+              b.appointment_time::text AS appointment_time,
+              b.status, b.notes, b.reference_id, b.created_at,
+              COALESCE(
+                json_agg(s.name ORDER BY s.id) FILTER (WHERE s.id IS NOT NULL),
+                '[]'
+              ) AS services
+         FROM bookings b
+         LEFT JOIN booking_services bs ON bs.booking_id = b.id
+         LEFT JOIN services s ON s.id = bs.service_id
+        WHERE b.id = $1
+        GROUP BY b.id`,
+      [req.params.id]
+    );
+
+    if (rows.length === 0) {
+      res.status(404).json({ error: "Booking not found" });
+      return;
+    }
+
+    res.json(rows[0]);
   } catch (error) {
     next(error);
   }
@@ -799,6 +831,63 @@ router.get("/stats/charts", auth, async (req, res, next) => {
     res.json({
       bookingsByDay: byDayRes.rows,
       bookingsByStatus: byStatusRes.rows,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/schedule", auth, async (req, res, next) => {
+  try {
+    const { from, to } = req.query;
+
+    if (!from || !to || !isValidDateKey(from) || !isValidDateKey(to)) {
+      res.status(400).json({ error: "from and to must be valid YYYY-MM-DD dates" });
+      return;
+    }
+
+    if (from > to) {
+      res.status(400).json({ error: "from must not be after to" });
+      return;
+    }
+
+    const fromDate = new Date(from + "T00:00:00Z");
+    const toDate = new Date(to + "T00:00:00Z");
+    const diffDays = Math.round((toDate - fromDate) / 86400000);
+    if (diffDays > 14) {
+      res.status(400).json({ error: "Range must not exceed 14 days" });
+      return;
+    }
+
+    const [bookingsRes, settingsRes] = await Promise.all([
+      query(
+        `SELECT b.id, b.reference_id,
+                to_char(b.appointment_date, 'YYYY-MM-DD') AS appointment_date,
+                b.appointment_time::text AS appointment_time,
+                b.status, b.customer_name,
+                b.vehicle_year, b.vehicle_make, b.vehicle_model,
+                COALESCE(
+                  json_agg(s.name ORDER BY s.id) FILTER (WHERE s.id IS NOT NULL),
+                  '[]'
+                ) AS services
+           FROM bookings b
+           LEFT JOIN booking_services bs ON bs.booking_id = b.id
+           LEFT JOIN services s ON s.id = bs.service_id
+          WHERE b.appointment_date >= $1::date
+            AND b.appointment_date <= $2::date
+          GROUP BY b.id
+          ORDER BY b.appointment_date ASC, b.appointment_time ASC`,
+        [from, to]
+      ),
+      query("SELECT hours_json FROM shop_settings LIMIT 1"),
+    ]);
+
+    const hoursJson = settingsRes.rows.length > 0 ? settingsRes.rows[0].hours_json : {};
+
+    res.json({
+      bookings: bookingsRes.rows,
+      shopToday: shopNow().dateKey,
+      shopHours: hoursJson,
     });
   } catch (error) {
     next(error);

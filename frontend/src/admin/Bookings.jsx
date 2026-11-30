@@ -1,12 +1,12 @@
 import { useState, useEffect, useCallback, useRef, Fragment } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import Select from '../components/ui/Select.jsx'
 import Input from '../components/ui/Input.jsx'
 import Textarea from '../components/ui/Textarea.jsx'
 import Button from '../components/ui/Button.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import { Search, Check } from '../components/ui/Icon.jsx'
-import { getAdminBookings, updateBooking } from '../api/admin.js'
+import { getAdminBookings, getBookingById, updateBooking } from '../api/admin.js'
 
 const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/
 
@@ -183,6 +183,7 @@ function DetailPanel({ booking, onNotesUpdate, onStatusChange, onVinUpdate, stat
 }
 
 function Bookings() {
+  const [searchParams, setSearchParams] = useSearchParams()
   const [bookings, setBookings] = useState([])
   const [total, setTotal] = useState(0)
   const [totalPages, setTotalPages] = useState(1)
@@ -195,7 +196,24 @@ function Bookings() {
   const [page, setPage] = useState(1)
   const [expandedId, setExpandedId] = useState(null)
   const [statusMessages, setStatusMessages] = useState({})
+  const [openedBooking, setOpenedBooking] = useState(null)
   const debounceRef = useRef(null)
+  const openHandledRef = useRef(false)
+
+  useEffect(() => {
+    if (openHandledRef.current) return
+    const openId = searchParams.get('open')
+    if (openId) {
+      openHandledRef.current = true
+      getBookingById(openId)
+        .then((b) => {
+          setOpenedBooking(b)
+          setExpandedId(b.id)
+        })
+        .catch(() => {})
+      setSearchParams({}, { replace: true })
+    }
+  }, [searchParams, setSearchParams])
 
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current)
@@ -270,6 +288,10 @@ function Bookings() {
     )
   }
 
+  const displayBookings = openedBooking && !bookings.find((b) => b.id === openedBooking.id)
+    ? [openedBooking, ...bookings]
+    : bookings
+
   const rangeStart = (page - 1) * PAGE_SIZE + 1
   const rangeEnd = Math.min(page * PAGE_SIZE, total)
 
@@ -340,7 +362,7 @@ function Bookings() {
             <Skeleton key={i} className="h-16 w-full rounded-xl" />
           ))}
         </div>
-      ) : bookings.length === 0 ? (
+      ) : displayBookings.length === 0 ? (
         <p className="text-center text-muted py-16">No bookings found.</p>
       ) : (
         <>
@@ -357,7 +379,7 @@ function Bookings() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
-                {bookings.map((b) => (
+                {displayBookings.map((b) => (
                   <Fragment key={b.id}>
                     <tr
                       className="cursor-pointer hover:bg-surface/50 transition-colors"
@@ -417,7 +439,7 @@ function Bookings() {
           </div>
 
           <div className="lg:hidden flex flex-col gap-4">
-            {bookings.map((b) => (
+            {displayBookings.map((b) => (
               <div key={b.id}>
                 <div
                   className="cursor-pointer rounded-xl shadow-card bg-white border border-line/60 p-6"

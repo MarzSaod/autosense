@@ -175,6 +175,16 @@ export async function getCustomerHistory(email) {
   return toCamel(data)
 }
 
+export async function getSchedule(from, to) {
+  const data = await request('GET', `/api/admin/schedule?from=${from}&to=${to}`)
+  return toCamel(data)
+}
+
+export async function getBookingById(id) {
+  const data = await request('GET', `/api/admin/bookings/${id}`)
+  return toCamel(data)
+}
+
 export async function getChartData() {
   const data = await request('GET', '/api/admin/stats/charts')
   return toCamel(data)
