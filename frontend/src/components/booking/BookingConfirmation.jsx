@@ -55,7 +55,7 @@ function BookingConfirmation({ confirmation, serviceNames, onBookAnother }) {
         <p className="text-slate">
           Keep your reference number. You can check your booking any time from the{' '}
           <Link
-            to="/booking/status"
+            to="/booking/lookup"
             className="text-teal font-semibold hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal focus-visible:ring-offset-2"
           >
             Check My Booking
@@ -78,15 +78,6 @@ function BookingConfirmation({ confirmation, serviceNames, onBookAnother }) {
             Check My Booking
           </Link>
           .
-        </p>
-        <p className="text-sm text-muted">
-          You can check your booking status anytime.{' '}
-          <Link
-            to="/booking/status"
-            className="text-teal font-semibold hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal focus-visible:ring-offset-2"
-          >
-            Check booking status
-          </Link>
         </p>
         {serviceNames.length > 0 && (
           <div className="flex items-center justify-between gap-4">

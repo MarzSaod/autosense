@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react'
-import { Routes, Route } from 'react-router-dom'
+import { Routes, Route, Navigate } from 'react-router-dom'
 import Layout from './components/layout/Layout.jsx'
 import ScrollToTop from './components/layout/ScrollToTop.jsx'
 import Spinner from './components/ui/Spinner.jsx'
@@ -8,7 +8,6 @@ import Estimate from './pages/Estimate.jsx'
 import Services from './pages/Services.jsx'
 import Booking from './pages/Booking.jsx'
 import BookingLookup from './pages/BookingLookup.jsx'
-import BookingStatus from './pages/BookingStatus.jsx'
 import Reviews from './pages/Reviews.jsx'
 import Gallery from './pages/Gallery.jsx'
 import About from './pages/About.jsx'
@@ -44,7 +43,7 @@ function App() {
           <Route path="services" element={<Services />} />
           <Route path="booking" element={<Booking />} />
           <Route path="booking/lookup" element={<BookingLookup />} />
-          <Route path="booking/status" element={<BookingStatus />} />
+          <Route path="booking/status" element={<Navigate to="/booking/lookup" replace />} />
           <Route path="reviews" element={<Reviews />} />
           <Route path="gallery" element={<Gallery />} />
           <Route path="about" element={<About />} />
