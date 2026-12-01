@@ -83,7 +83,7 @@ export async function lookupBooking({ referenceId, email }) {
   const payload = await getJson(
     `/api/bookings/lookup?referenceId=${encodeURIComponent(referenceId)}&email=${encodeURIComponent(email)}`,
   )
-  return toCamel(payload).booking
+  return toCamel(payload)
 }
 
 /**

@@ -363,15 +363,8 @@ router.get("/lookup", lookupLimiter, async (req, res, next) => {
       return;
     }
 
-    res.json({
-      reference_id: row.reference_id,
-      status: row.status,
-      appointment_date: row.appointment_date,
-      appointment_time: minutesToTime(timeToMinutes(row.appointment_time)),
-      vehicle: `${row.vehicle_year} ${row.vehicle_make} ${row.vehicle_model}`,
-      services: (row.services || []).map((s) => s.name),
-      created_at: row.created_at,
-    });
+    res.set("Cache-Control", "no-store");
+    res.json(serializeBooking(row));
   } catch (error) {
     next(error);
   }

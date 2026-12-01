@@ -804,16 +804,18 @@ async function group8() {
         b.reference_id === single.ref && ["pending", "confirmed"].includes(b.status),
         `reference_id=${b.reference_id}, status=${b.status}`);
 
-      const svcNames = Array.isArray(b.services) ? b.services : [];
+      const svcList = Array.isArray(b.services) ? b.services : [];
       check("8.1c lookup returns the booked service",
-        svcNames.includes("General Inspection"),
-        `services=${JSON.stringify(svcNames)}`);
+        svcList.some((s) => (typeof s === "object" ? s.name : s) === "General Inspection"),
+        `services=${JSON.stringify(svcList)}`);
 
       const want = single.request.vehicle;
-      const vehicleStr = b.vehicle || "";
+      const v = b.vehicle || {};
       check("8.1d lookup returns the vehicle",
-        vehicleStr.includes(want.make) && vehicleStr.includes(want.model) && vehicleStr.includes(String(want.year)),
-        `got ${JSON.stringify(vehicleStr)}, expected ${JSON.stringify(want)}`);
+        typeof v === "object"
+          ? v.make === want.make && v.model === want.model && Number(v.year) === Number(want.year)
+          : String(v).includes(want.make) && String(v).includes(want.model) && String(v).includes(String(want.year)),
+        `got ${JSON.stringify(v)}, expected ${JSON.stringify(want)}`);
 
       check("8.1e lookup returns the booked date and time",
         b.appointment_date === single.request.date && b.appointment_time === single.request.time,

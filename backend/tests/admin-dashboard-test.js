@@ -649,8 +649,10 @@ async function lookupTests() {
         res.status === 200 &&
           typeof body.reference_id === "string" &&
           typeof body.status === "string" &&
-          typeof body.vehicle === "string" &&
+          body.vehicle && typeof body.vehicle === "object" &&
+          typeof body.vehicle.make === "string" &&
           Array.isArray(body.services) &&
+          body.services.every((s) => typeof s === "object" && typeof s.name === "string") &&
           body.booking === undefined,
         `HTTP ${res.status}, keys: ${Object.keys(body).join(",")}, has .booking wrapper: ${"booking" in body}`);
     }

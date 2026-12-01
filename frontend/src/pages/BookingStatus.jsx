@@ -269,8 +269,16 @@ function BookingStatus() {
                   </DetailRow>
                   <DetailRow label="Date">{formatFullDate(booking.appointmentDate)}</DetailRow>
                   <DetailRow label="Time">{formatTime12(booking.appointmentTime)}</DetailRow>
-                  <DetailRow label="Vehicle">{booking.vehicle}</DetailRow>
-                  <DetailRow label="Services">{(booking.services || []).join(', ')}</DetailRow>
+                  <DetailRow label="Vehicle">
+                    {typeof booking.vehicle === 'object'
+                      ? `${booking.vehicle.year} ${booking.vehicle.make} ${booking.vehicle.model}`
+                      : booking.vehicle}
+                  </DetailRow>
+                  <DetailRow label="Services">
+                    {(booking.services || [])
+                      .map((s) => (typeof s === 'object' ? s.name : s))
+                      .join(', ')}
+                  </DetailRow>
                 </div>
 
                 <ProgressIndicator status={booking.status} />
